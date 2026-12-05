@@ -1,3 +1,11 @@
+import { ICONS } from './icons';
+import {
+  canPromptNativeInstall,
+  isAppInstalled,
+  subscribeInstallState,
+  triggerNativeInstall
+} from './install';
+import { createInstallSheet } from './installSheet';
 import {
   SAMPLE_SCRIPT,
   countWords,
@@ -28,11 +36,20 @@ export function mountEditor(
   title.className = 'editor-title';
   title.textContent = 'Prompter Gen Z';
 
+  const headerActions = document.createElement('div');
+  headerActions.className = 'editor-header-actions';
+
   const saveStatus = document.createElement('p');
   saveStatus.className = 'save-status';
   saveStatus.textContent = initialScript.trim() ? 'Tersimpan di perangkat' : 'Siap menulis';
 
-  header.append(title, saveStatus);
+  const installBtn = document.createElement('button');
+  installBtn.type = 'button';
+  installBtn.className = 'btn btn-secondary btn-install';
+  installBtn.innerHTML = `${ICONS.download}<span>Install App</span>`;
+
+  headerActions.append(saveStatus, installBtn);
+  header.append(title, headerActions);
 
   const main = document.createElement('main');
   main.className = 'editor-main';
@@ -90,9 +107,21 @@ export function mountEditor(
   startBtn.className = 'btn btn-primary btn-start';
   startBtn.textContent = 'Mulai Prompting';
 
+  const installSheet = createInstallSheet(
+    () => {
+      saveStatus.textContent = 'Aplikasi terpasang';
+      syncInstallVisibility();
+    },
+    () => {
+      if (!installBtn.hidden) {
+        installBtn.focus();
+      }
+    }
+  );
+
   actionsRow.append(utilityGroup, startBtn);
   main.append(metaRow, textarea, emptyHint, actionsRow);
-  shell.append(header, main);
+  shell.append(header, main, installSheet.backdrop);
   root.append(shell);
 
   let lastClearedScript = '';
@@ -163,21 +192,48 @@ export function mountEditor(
     onStartPrompter(textarea.value);
   };
 
+  const syncInstallVisibility = (): void => {
+    installBtn.hidden = isAppInstalled();
+    installSheet.sync();
+  };
+
+  const handleInstallClick = async (): Promise<void> => {
+    if (canPromptNativeInstall()) {
+      const outcome = await triggerNativeInstall();
+      syncInstallVisibility();
+      if (outcome === 'accepted') {
+        saveStatus.textContent = 'Aplikasi terpasang';
+        return;
+      }
+      if (outcome === 'dismissed') {
+        return;
+      }
+    }
+    installSheet.open();
+  };
+
+  const unsubscribeInstall = subscribeInstallState(syncInstallVisibility);
+  syncInstallVisibility();
+
   textarea.addEventListener('input', handleInput);
   sampleBtn.addEventListener('click', handleSample);
   clearBtn.addEventListener('click', handleClear);
   undoBtn.addEventListener('click', handleUndo);
   startBtn.addEventListener('click', handleStart);
+  installBtn.addEventListener('click', handleInstallClick);
 
   syncUi(initialScript);
 
   return {
     destroy: () => {
+      unsubscribeInstall();
+      installSheet.destroy();
       textarea.removeEventListener('input', handleInput);
       sampleBtn.removeEventListener('click', handleSample);
       clearBtn.removeEventListener('click', handleClear);
       undoBtn.removeEventListener('click', handleUndo);
       startBtn.removeEventListener('click', handleStart);
+      installBtn.removeEventListener('click', handleInstallClick);
     }
   };
 }

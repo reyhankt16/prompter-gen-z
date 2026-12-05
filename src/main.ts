@@ -1,7 +1,10 @@
 import './styles.css';
 import { EditorView, mountEditor } from './editor';
+import { initInstallListener } from './install';
 import { PrompterView, mountPrompter } from './prompter';
 import { PrompterSettings, loadState, saveScript, saveSettings } from './state';
+
+initInstallListener();
 
 const appRoot = document.getElementById('app');
 if (!appRoot) {
