@@ -55,12 +55,16 @@ label[for] {
   cursor: pointer;
 }
 
-button:disabled {
+button:disabled,
+select:disabled,
+input:disabled {
   cursor: not-allowed;
+  opacity: 0.6;
 }
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -334,9 +338,90 @@ textarea {
   transition: opacity 150ms ease;
 }
 
-.prompter-top-bar.is-hidden .back-btn {
+.prompter-top-bar.is-hidden .back-btn,
+.prompter-top-bar.is-hidden .cam-status-pill {
   opacity: 0;
   pointer-events: none;
+}
+
+.top-status-group {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cam-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background-color: rgba(20, 22, 26, 0.88);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 150ms ease;
+}
+
+.cam-status-pill[hidden] {
+  display: none;
+}
+
+.mic-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+}
+
+.mic-meter.is-muted {
+  color: var(--text-muted);
+}
+
+.mic-meter-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mic-meter-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.mic-meter-track {
+  width: 34px;
+  height: 6px;
+  border-radius: 3px;
+  background-color: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.mic-meter-track[hidden] {
+  display: none;
+}
+
+.mic-meter-fill {
+  display: block;
+  height: 100%;
+  width: 0%;
+  background-color: var(--accent);
+  transition: width 80ms linear;
+}
+
+.mic-state-text {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.mic-state-text[hidden] {
+  display: none;
 }
 
 .back-btn {
@@ -762,12 +847,18 @@ input[type='range'] {
   gap: 8px;
 }
 
+.segmented-row-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .seg-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   min-height: 44px;
+  min-width: 0;
+  padding: 0 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background-color: var(--surface-2);
@@ -776,9 +867,74 @@ input[type='range'] {
   font-weight: 600;
 }
 
+.seg-btn:hover:not(:disabled) {
+  border-color: var(--border);
+  background-color: #272b33;
+}
+
 .seg-btn[aria-pressed='true'] {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settings-section-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.setting-group-label {
+  font-size: 0.925rem;
+  font-weight: 600;
+}
+
+.setting-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background-color: var(--surface-2);
+  color: var(--text);
+  font-size: 0.925rem;
+}
+
+.setting-select[hidden] {
+  display: none;
+}
+
+.setting-hint {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.setting-hint[hidden] {
+  display: none;
+}
+
+.setting-actual-readout {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.setting-lock-note {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--accent);
+  background-color: var(--surface-2);
+  color: var(--text);
 }
 
 .toggle-row {
@@ -853,7 +1009,9 @@ input[type='range'] {
 @media (prefers-reduced-motion: reduce) {
   .btn,
   .prompter-controls,
-  .prompter-top-bar {
+  .prompter-top-bar,
+  .cam-status-pill,
+  .mic-meter-fill {
     transition: none;
   }
 }

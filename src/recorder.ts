@@ -5,6 +5,27 @@ export interface RecordedVideo {
   extension: 'mp4' | 'webm';
   filename: string;
   durationSec: number;
+  hasAudio: boolean;
+  width: number;
+  height: number;
+}
+
+export interface BitratePreset {
+  videoBitsPerSecond: number;
+  audioBitsPerSecond: number;
+}
+
+export function selectBitratePreset(width: number, height: number): BitratePreset {
+  const longEdge = Math.max(width, height);
+  const shortEdge = Math.min(width, height);
+
+  if (longEdge >= 3840 || shortEdge >= 2160) {
+    return { videoBitsPerSecond: 22_000_000, audioBitsPerSecond: 128_000 };
+  }
+  if (longEdge >= 1920 || shortEdge >= 1080) {
+    return { videoBitsPerSecond: 10_000_000, audioBitsPerSecond: 128_000 };
+  }
+  return { videoBitsPerSecond: 5_000_000, audioBitsPerSecond: 128_000 };
 }
 
 const MIME_CANDIDATES = [
@@ -72,6 +93,9 @@ export class VideoRecorder {
   private startedAtMs = 0;
   private timerId: number | null = null;
   private activeMimeType = '';
+  private activeHasAudio = false;
+  private activeWidth = 1280;
+  private activeHeight = 720;
   private onTick: ((elapsedSec: number) => void) | null = null;
 
   public isRecording(): boolean {
@@ -89,12 +113,36 @@ export class VideoRecorder {
     this.chunks = [];
     this.onTick = onTick;
     this.activeMimeType = selectSupportedMimeType((m) => MediaRecorder.isTypeSupported(m));
+    this.activeHasAudio = stream.getAudioTracks().length > 0;
 
-    const options: MediaRecorderOptions = this.activeMimeType
-      ? { mimeType: this.activeMimeType }
-      : {};
+    const videoTrack = stream.getVideoTracks()[0];
+    const vSettings =
+      videoTrack && typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
+    this.activeWidth =
+      typeof vSettings.width === 'number' && vSettings.width > 0 ? vSettings.width : 1280;
+    this.activeHeight =
+      typeof vSettings.height === 'number' && vSettings.height > 0 ? vSettings.height : 720;
 
-    const recorder = new MediaRecorder(stream, options);
+    const bitrates = selectBitratePreset(this.activeWidth, this.activeHeight);
+    const fullOptions: MediaRecorderOptions = {
+      ...(this.activeMimeType ? { mimeType: this.activeMimeType } : {}),
+      videoBitsPerSecond: bitrates.videoBitsPerSecond,
+      ...(this.activeHasAudio ? { audioBitsPerSecond: bitrates.audioBitsPerSecond } : {})
+    };
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream, fullOptions);
+    } catch {
+      try {
+        recorder = new MediaRecorder(
+          stream,
+          this.activeMimeType ? { mimeType: this.activeMimeType } : {}
+        );
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
+    }
     this.recorder = recorder;
 
     recorder.ondataavailable = (event: BlobEvent) => {
@@ -103,15 +151,21 @@ export class VideoRecorder {
       }
     };
 
+    // Request timeslice chunks every second so iOS Safari and Android flush reliably.
+    try {
+      recorder.start(1000);
+    } catch (err) {
+      this.recorder = null;
+      this.chunks = [];
+      throw err;
+    }
+
     this.startedAtMs = Date.now();
     this.onTick(0);
     this.timerId = window.setInterval(() => {
       const elapsed = Math.floor((Date.now() - this.startedAtMs) / 1000);
       this.onTick?.(elapsed);
     }, 500);
-
-    // Request timeslice chunks every second so iOS Safari and Android flush reliably.
-    recorder.start(1000);
   }
 
   public stop(): Promise<RecordedVideo> {
@@ -151,7 +205,10 @@ export class VideoRecorder {
           mimeType,
           extension,
           filename: buildRecordingFilename(extension),
-          durationSec
+          durationSec,
+          hasAudio: this.activeHasAudio,
+          width: this.activeWidth,
+          height: this.activeHeight
         });
       };
 

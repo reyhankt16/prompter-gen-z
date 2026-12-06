@@ -1,4 +1,7 @@
 export type TextAlignMode = 'left' | 'center';
+export type CameraFacingMode = 'user' | 'environment';
+export type VideoResolutionPreset = '720p' | '1080p' | '4k';
+export type VideoFpsOption = 30 | 60;
 
 export interface PrompterSettings {
   fontSize: number;
@@ -8,6 +11,15 @@ export interface PrompterSettings {
   textAlign: TextAlignMode;
   mirrorCamera: boolean;
   countdownSec: 0 | 3;
+  cameraFacing: CameraFacingMode;
+  videoResolution: VideoResolutionPreset;
+  videoFps: VideoFpsOption;
+  videoDeviceId: string;
+  audioEnabled: boolean;
+  audioInputId: string;
+  audioOutputId: string;
+  audioMonitoring: boolean;
+  voiceEnhancement: boolean;
 }
 
 export interface AppState {
@@ -22,7 +34,16 @@ export const DEFAULT_SETTINGS: PrompterSettings = {
   overlayOpacity: 72,
   textAlign: 'center',
   mirrorCamera: true,
-  countdownSec: 3
+  countdownSec: 3,
+  cameraFacing: 'user',
+  videoResolution: '1080p',
+  videoFps: 30,
+  videoDeviceId: '',
+  audioEnabled: true,
+  audioInputId: '',
+  audioOutputId: '',
+  audioMonitoring: false,
+  voiceEnhancement: true
 };
 
 export const SAMPLE_SCRIPT = `Halo semuanya, hari ini kita bahas cara bikin konten ngomong di depan kamera yang lebih rapi tanpa harus hafal naskah.
@@ -57,7 +78,24 @@ export function sanitizeSettings(raw: unknown): PrompterSettings {
     overlayOpacity: Math.round(clampNumber(obj.overlayOpacity, 35, 95, DEFAULT_SETTINGS.overlayOpacity)),
     textAlign: obj.textAlign === 'left' || obj.textAlign === 'center' ? obj.textAlign : DEFAULT_SETTINGS.textAlign,
     mirrorCamera: typeof obj.mirrorCamera === 'boolean' ? obj.mirrorCamera : DEFAULT_SETTINGS.mirrorCamera,
-    countdownSec: obj.countdownSec === 0 || obj.countdownSec === 3 ? obj.countdownSec : DEFAULT_SETTINGS.countdownSec
+    countdownSec: obj.countdownSec === 0 || obj.countdownSec === 3 ? obj.countdownSec : DEFAULT_SETTINGS.countdownSec,
+    cameraFacing:
+      obj.cameraFacing === 'user' || obj.cameraFacing === 'environment'
+        ? obj.cameraFacing
+        : DEFAULT_SETTINGS.cameraFacing,
+    videoResolution:
+      obj.videoResolution === '720p' || obj.videoResolution === '1080p' || obj.videoResolution === '4k'
+        ? obj.videoResolution
+        : DEFAULT_SETTINGS.videoResolution,
+    videoFps: obj.videoFps === 30 || obj.videoFps === 60 ? obj.videoFps : DEFAULT_SETTINGS.videoFps,
+    videoDeviceId: typeof obj.videoDeviceId === 'string' ? obj.videoDeviceId.trim() : DEFAULT_SETTINGS.videoDeviceId,
+    audioEnabled: typeof obj.audioEnabled === 'boolean' ? obj.audioEnabled : DEFAULT_SETTINGS.audioEnabled,
+    audioInputId: typeof obj.audioInputId === 'string' ? obj.audioInputId.trim() : DEFAULT_SETTINGS.audioInputId,
+    audioOutputId: typeof obj.audioOutputId === 'string' ? obj.audioOutputId.trim() : DEFAULT_SETTINGS.audioOutputId,
+    audioMonitoring:
+      typeof obj.audioMonitoring === 'boolean' ? obj.audioMonitoring : DEFAULT_SETTINGS.audioMonitoring,
+    voiceEnhancement:
+      typeof obj.voiceEnhancement === 'boolean' ? obj.voiceEnhancement : DEFAULT_SETTINGS.voiceEnhancement
   };
 }
 

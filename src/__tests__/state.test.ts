@@ -56,7 +56,16 @@ describe('state', () => {
         speed: 6.5,
         textAlign: 'left',
         mirrorCamera: false,
-        countdownSec: 0
+        countdownSec: 0,
+        cameraFacing: 'environment',
+        videoResolution: '4k',
+        videoFps: 60,
+        videoDeviceId: 'cam-back-1',
+        audioEnabled: false,
+        audioInputId: 'mic-usb-1',
+        audioOutputId: 'spk-bt-1',
+        audioMonitoring: true,
+        voiceEnhancement: false
       },
       storage
     );
@@ -68,6 +77,15 @@ describe('state', () => {
     expect(loaded.settings.textAlign).toBe('left');
     expect(loaded.settings.mirrorCamera).toBe(false);
     expect(loaded.settings.countdownSec).toBe(0);
+    expect(loaded.settings.cameraFacing).toBe('environment');
+    expect(loaded.settings.videoResolution).toBe('4k');
+    expect(loaded.settings.videoFps).toBe(60);
+    expect(loaded.settings.videoDeviceId).toBe('cam-back-1');
+    expect(loaded.settings.audioEnabled).toBe(false);
+    expect(loaded.settings.audioInputId).toBe('mic-usb-1');
+    expect(loaded.settings.audioOutputId).toBe('spk-bt-1');
+    expect(loaded.settings.audioMonitoring).toBe(true);
+    expect(loaded.settings.voiceEnhancement).toBe(false);
   });
 
   it('clamps out-of-range and malformed settings safely', () => {
@@ -78,7 +96,16 @@ describe('state', () => {
       overlayOpacity: 200,
       textAlign: 'justify',
       mirrorCamera: 'yes',
-      countdownSec: 99
+      countdownSec: 99,
+      cameraFacing: 'sideways',
+      videoResolution: '8k',
+      videoFps: 120,
+      videoDeviceId: 123,
+      audioEnabled: 'nope',
+      audioInputId: null,
+      audioOutputId: 42,
+      audioMonitoring: 'yes',
+      voiceEnhancement: 0
     });
 
     expect(sanitized.fontSize).toBe(96);
@@ -88,6 +115,29 @@ describe('state', () => {
     expect(sanitized.textAlign).toBe(DEFAULT_SETTINGS.textAlign);
     expect(sanitized.mirrorCamera).toBe(DEFAULT_SETTINGS.mirrorCamera);
     expect(sanitized.countdownSec).toBe(DEFAULT_SETTINGS.countdownSec);
+    expect(sanitized.cameraFacing).toBe(DEFAULT_SETTINGS.cameraFacing);
+    expect(sanitized.videoResolution).toBe(DEFAULT_SETTINGS.videoResolution);
+    expect(sanitized.videoFps).toBe(DEFAULT_SETTINGS.videoFps);
+    expect(sanitized.videoDeviceId).toBe('');
+    expect(sanitized.audioEnabled).toBe(true);
+    expect(sanitized.audioInputId).toBe('');
+    expect(sanitized.audioOutputId).toBe('');
+    expect(sanitized.audioMonitoring).toBe(false);
+    expect(sanitized.voiceEnhancement).toBe(true);
+  });
+
+  it('fills new camera and audio defaults when loading legacy saved settings', () => {
+    storage.setItem(
+      'prompter_gen_z_settings_v1',
+      JSON.stringify({ fontSize: 44, speed: 4, textAlign: 'left' })
+    );
+    const loaded = loadState(storage);
+    expect(loaded.settings.fontSize).toBe(44);
+    expect(loaded.settings.videoResolution).toBe('1080p');
+    expect(loaded.settings.videoFps).toBe(30);
+    expect(loaded.settings.cameraFacing).toBe('user');
+    expect(loaded.settings.audioEnabled).toBe(true);
+    expect(loaded.settings.audioMonitoring).toBe(false);
   });
 
   it('handles corrupted JSON in localStorage gracefully', () => {

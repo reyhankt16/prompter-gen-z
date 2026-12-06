@@ -1,4 +1,14 @@
-import { startFrontCamera, stopCameraStream } from './camera';
+import {
+  AudioLevelMonitor,
+  CameraActualInfo,
+  MediaDeviceInventory,
+  applyAudioOutputDevice,
+  formatResolutionTier,
+  isAudioOutputSelectionSupported,
+  listMediaDevices,
+  startCamera,
+  stopCameraStream
+} from './camera';
 import { ICONS } from './icons';
 import { attachPrompterKeyboard } from './keyboard';
 import {
@@ -42,6 +52,11 @@ export function mountPrompter(
   videoEl.muted = true;
   videoEl.autoplay = true;
 
+  // Optional headphone-only live audio monitor element
+  const monitorAudioEl = document.createElement('audio');
+  monitorAudioEl.autoplay = true;
+  monitorAudioEl.muted = false;
+
   const cameraTapZone = document.createElement('button');
   cameraTapZone.type = 'button';
   cameraTapZone.className = 'camera-tap-zone';
@@ -61,6 +76,42 @@ export function mountPrompter(
   backBtn.innerHTML = `${ICONS.back}<span>Editor</span>`;
   backBtn.setAttribute('aria-label', 'Kembali ke editor');
 
+  const topStatusGroup = document.createElement('div');
+  topStatusGroup.className = 'top-status-group';
+
+  const camStatusPill = document.createElement('div');
+  camStatusPill.className = 'cam-status-pill';
+  camStatusPill.hidden = true;
+
+  const camStatusText = document.createElement('span');
+  camStatusText.className = 'cam-status-text';
+  camStatusText.textContent = '1080p · 30fps';
+
+  const micMeterWrap = document.createElement('div');
+  micMeterWrap.className = 'mic-meter';
+  micMeterWrap.setAttribute('role', 'status');
+  micMeterWrap.setAttribute('aria-label', 'Status mikrofon');
+
+  const micIconEl = document.createElement('span');
+  micIconEl.className = 'mic-meter-icon';
+  micIconEl.innerHTML = ICONS.mic;
+
+  const micMeterTrack = document.createElement('span');
+  micMeterTrack.className = 'mic-meter-track';
+  micMeterTrack.setAttribute('aria-hidden', 'true');
+
+  const micMeterFill = document.createElement('span');
+  micMeterFill.className = 'mic-meter-fill';
+  micMeterTrack.appendChild(micMeterFill);
+
+  const micStateText = document.createElement('span');
+  micStateText.className = 'mic-state-text';
+  micStateText.textContent = 'Mic mati';
+  micStateText.hidden = true;
+
+  micMeterWrap.append(micIconEl, micMeterTrack, micStateText);
+  camStatusPill.append(camStatusText, micMeterWrap);
+
   const recBadge = document.createElement('div');
   recBadge.className = 'rec-badge';
   recBadge.hidden = true;
@@ -74,7 +125,8 @@ export function mountPrompter(
   recTimerText.textContent = 'REC 00:00';
   recBadge.append(recDot, recTimerText);
 
-  topBar.append(backBtn, recBadge);
+  topStatusGroup.append(camStatusPill, recBadge);
+  topBar.append(backBtn, topStatusGroup);
 
   const scriptViewport = document.createElement('div');
   scriptViewport.className = 'script-viewport';
@@ -140,7 +192,11 @@ export function mountPrompter(
   audioNoticeCard.hidden = true;
   const audioNoticeText = document.createElement('p');
   audioNoticeText.textContent = 'Mikrofon tidak aktif. Video akan direkam tanpa suara.';
-  audioNoticeCard.appendChild(audioNoticeText);
+  const enableMicBtn = document.createElement('button');
+  enableMicBtn.type = 'button';
+  enableMicBtn.className = 'btn btn-secondary';
+  enableMicBtn.textContent = 'Aktifkan Mic';
+  audioNoticeCard.append(audioNoticeText, enableMicBtn);
 
   statusLayer.append(loadingCard, errorCard, audioNoticeCard);
 
@@ -371,16 +427,212 @@ export function mountPrompter(
   countdownInput.id = 'ctrl-countdown';
   countdownRow.append(countdownLabel, countdownInput);
 
+  // Camera section
+  const camSection = document.createElement('section');
+  camSection.className = 'settings-section';
+  camSection.setAttribute('aria-labelledby', 'settings-cam-heading');
+
+  const camSectionTitle = document.createElement('h3');
+  camSectionTitle.id = 'settings-cam-heading';
+  camSectionTitle.className = 'settings-section-title';
+  camSectionTitle.textContent = 'Kamera';
+
+  const recordingLockHint = document.createElement('p');
+  recordingLockHint.className = 'setting-hint setting-lock-note';
+  recordingLockHint.textContent = 'Pengaturan kamera dan audio dikunci selama rekaman berjalan.';
+  recordingLockHint.hidden = true;
+
+  // Lens facing control
+  const facingRow = document.createElement('div');
+  facingRow.className = 'setting-row';
+  const facingHead = document.createElement('div');
+  facingHead.className = 'setting-head';
+  const facingLabel = document.createElement('span');
+  facingLabel.className = 'setting-group-label';
+  facingLabel.textContent = 'Lensa kamera';
+  facingHead.appendChild(facingLabel);
+  const facingGroup = document.createElement('div');
+  facingGroup.className = 'segmented-row';
+  const facingFrontBtn = document.createElement('button');
+  facingFrontBtn.type = 'button';
+  facingFrontBtn.className = 'seg-btn';
+  facingFrontBtn.textContent = 'Depan';
+  const facingBackBtn = document.createElement('button');
+  facingBackBtn.type = 'button';
+  facingBackBtn.className = 'seg-btn';
+  facingBackBtn.textContent = 'Belakang';
+  facingGroup.append(facingFrontBtn, facingBackBtn);
+  facingRow.append(facingHead, facingGroup);
+
+  // Specific camera lens selector (shown when device exposes multiple cameras)
+  const videoDeviceRow = document.createElement('div');
+  videoDeviceRow.className = 'setting-row';
+  videoDeviceRow.hidden = true;
+  const videoDeviceLabel = document.createElement('label');
+  videoDeviceLabel.htmlFor = 'ctrl-camera-device';
+  videoDeviceLabel.className = 'setting-group-label';
+  videoDeviceLabel.textContent = 'Pilih perangkat kamera';
+  const videoDeviceSelect = document.createElement('select');
+  videoDeviceSelect.id = 'ctrl-camera-device';
+  videoDeviceSelect.className = 'setting-select';
+  videoDeviceRow.append(videoDeviceLabel, videoDeviceSelect);
+
+  // Resolution preset
+  const resRow = document.createElement('div');
+  resRow.className = 'setting-row';
+  const resHead = document.createElement('div');
+  resHead.className = 'setting-head';
+  const resLabel = document.createElement('span');
+  resLabel.className = 'setting-group-label';
+  resLabel.textContent = 'Resolusi video';
+  resHead.appendChild(resLabel);
+  const resGroup = document.createElement('div');
+  resGroup.className = 'segmented-row segmented-row-3';
+  const res720Btn = document.createElement('button');
+  res720Btn.type = 'button';
+  res720Btn.className = 'seg-btn';
+  res720Btn.textContent = '720p';
+  const res1080Btn = document.createElement('button');
+  res1080Btn.type = 'button';
+  res1080Btn.className = 'seg-btn';
+  res1080Btn.textContent = '1080p';
+  const res4kBtn = document.createElement('button');
+  res4kBtn.type = 'button';
+  res4kBtn.className = 'seg-btn';
+  res4kBtn.textContent = '4K';
+  resGroup.append(res720Btn, res1080Btn, res4kBtn);
+  resRow.append(resHead, resGroup);
+
+  // FPS preset
+  const fpsRow = document.createElement('div');
+  fpsRow.className = 'setting-row';
+  const fpsHead = document.createElement('div');
+  fpsHead.className = 'setting-head';
+  const fpsLabel = document.createElement('span');
+  fpsLabel.className = 'setting-group-label';
+  fpsLabel.textContent = 'Frame rate';
+  fpsHead.appendChild(fpsLabel);
+  const fpsGroup = document.createElement('div');
+  fpsGroup.className = 'segmented-row';
+  const fps30Btn = document.createElement('button');
+  fps30Btn.type = 'button';
+  fps30Btn.className = 'seg-btn';
+  fps30Btn.textContent = '30 fps';
+  const fps60Btn = document.createElement('button');
+  fps60Btn.type = 'button';
+  fps60Btn.className = 'seg-btn';
+  fps60Btn.textContent = '60 fps';
+  fpsGroup.append(fps30Btn, fps60Btn);
+  fpsRow.append(fpsHead, fpsGroup);
+
+  // Actual camera sensor readout
+  const actualCamInfo = document.createElement('p');
+  actualCamInfo.className = 'setting-hint setting-actual-readout';
+  actualCamInfo.setAttribute('aria-live', 'polite');
+  actualCamInfo.textContent = 'Kamera belum aktif.';
+
   // Mirror toggle
   const mirrorRow = document.createElement('div');
   mirrorRow.className = 'toggle-row';
   const mirrorLabel = document.createElement('label');
   mirrorLabel.htmlFor = 'ctrl-mirror';
-  mirrorLabel.textContent = 'Cermin kamera depan';
+  mirrorLabel.textContent = 'Cermin pratinjau kamera';
   const mirrorInput = document.createElement('input');
   mirrorInput.type = 'checkbox';
   mirrorInput.id = 'ctrl-mirror';
   mirrorRow.append(mirrorLabel, mirrorInput);
+
+  camSection.append(
+    camSectionTitle,
+    recordingLockHint,
+    facingRow,
+    videoDeviceRow,
+    resRow,
+    fpsRow,
+    actualCamInfo,
+    mirrorRow
+  );
+
+  // Audio section
+  const audioSection = document.createElement('section');
+  audioSection.className = 'settings-section';
+  audioSection.setAttribute('aria-labelledby', 'settings-audio-heading');
+
+  const audioSectionTitle = document.createElement('h3');
+  audioSectionTitle.id = 'settings-audio-heading';
+  audioSectionTitle.className = 'settings-section-title';
+  audioSectionTitle.textContent = 'Audio (Input & Output)';
+
+  const audioEnabledRow = document.createElement('div');
+  audioEnabledRow.className = 'toggle-row';
+  const audioEnabledLabel = document.createElement('label');
+  audioEnabledLabel.htmlFor = 'ctrl-audio-enabled';
+  audioEnabledLabel.textContent = 'Rekam suara (Mikrofon)';
+  const audioEnabledInput = document.createElement('input');
+  audioEnabledInput.type = 'checkbox';
+  audioEnabledInput.id = 'ctrl-audio-enabled';
+  audioEnabledRow.append(audioEnabledLabel, audioEnabledInput);
+
+  const micSelectRow = document.createElement('div');
+  micSelectRow.className = 'setting-row';
+  const micSelectLabel = document.createElement('label');
+  micSelectLabel.htmlFor = 'ctrl-audio-input';
+  micSelectLabel.className = 'setting-group-label';
+  micSelectLabel.textContent = 'Input mikrofon';
+  const audioInputSelect = document.createElement('select');
+  audioInputSelect.id = 'ctrl-audio-input';
+  audioInputSelect.className = 'setting-select';
+  micSelectRow.append(micSelectLabel, audioInputSelect);
+
+  const voiceEnhancementRow = document.createElement('div');
+  voiceEnhancementRow.className = 'toggle-row';
+  const voiceEnhancementLabel = document.createElement('label');
+  voiceEnhancementLabel.htmlFor = 'ctrl-voice-enhancement';
+  voiceEnhancementLabel.textContent = 'Peredam noise & auto-gain';
+  const voiceEnhancementInput = document.createElement('input');
+  voiceEnhancementInput.type = 'checkbox';
+  voiceEnhancementInput.id = 'ctrl-voice-enhancement';
+  voiceEnhancementRow.append(voiceEnhancementLabel, voiceEnhancementInput);
+
+  const outputSelectRow = document.createElement('div');
+  outputSelectRow.className = 'setting-row';
+  const outputSelectLabel = document.createElement('label');
+  outputSelectLabel.htmlFor = 'ctrl-audio-output';
+  outputSelectLabel.className = 'setting-group-label';
+  outputSelectLabel.textContent = 'Output suara (Playback / Monitor)';
+  const audioOutputSelect = document.createElement('select');
+  audioOutputSelect.id = 'ctrl-audio-output';
+  audioOutputSelect.className = 'setting-select';
+  const audioOutputRoutingHint = document.createElement('p');
+  audioOutputRoutingHint.className = 'setting-hint';
+  audioOutputRoutingHint.textContent =
+    'Di browser seperti Safari iOS, rute output suara (Speaker, AirPods, Bluetooth) mengikuti pengaturan sistem perangkat.';
+  outputSelectRow.append(outputSelectLabel, audioOutputSelect, audioOutputRoutingHint);
+
+  const audioMonitorRow = document.createElement('div');
+  audioMonitorRow.className = 'toggle-row';
+  const audioMonitorLabel = document.createElement('label');
+  audioMonitorLabel.htmlFor = 'ctrl-audio-monitor';
+  audioMonitorLabel.textContent = 'Monitor suara live (Earphone)';
+  const audioMonitorInput = document.createElement('input');
+  audioMonitorInput.type = 'checkbox';
+  audioMonitorInput.id = 'ctrl-audio-monitor';
+  audioMonitorRow.append(audioMonitorLabel, audioMonitorInput);
+
+  const audioMonitorHint = document.createElement('p');
+  audioMonitorHint.className = 'setting-hint';
+  audioMonitorHint.textContent =
+    'Gunakan earphone atau headset saat mengaktifkan monitor suara agar tidak bergema.';
+
+  audioSection.append(
+    audioSectionTitle,
+    audioEnabledRow,
+    micSelectRow,
+    voiceEnhancementRow,
+    outputSelectRow,
+    audioMonitorRow,
+    audioMonitorHint
+  );
 
   sheetDialog.append(
     sheetHeader,
@@ -390,7 +642,8 @@ export function mountPrompter(
     opacityRow,
     alignRow,
     countdownRow,
-    mirrorRow
+    camSection,
+    audioSection
   );
   sheetBackdrop.appendChild(sheetDialog);
 
@@ -422,11 +675,18 @@ export function mountPrompter(
   recordedPreview.className = 'recorded-preview';
   recordedPreview.controls = true;
   recordedPreview.playsInline = true;
+  recordedPreview.muted = false;
+  recordedPreview.volume = 1;
   recordedPreview.width = 360;
   recordedPreview.height = 640;
 
   const recordedMeta = document.createElement('p');
   recordedMeta.className = 'recorded-meta';
+
+  const recordedAudioWarn = document.createElement('p');
+  recordedAudioWarn.className = 'setting-hint';
+  recordedAudioWarn.textContent = 'Rekaman ini tidak memiliki jalur suara karena mikrofon nonaktif.';
+  recordedAudioWarn.hidden = true;
 
   const modalActions = document.createElement('div');
   modalActions.className = 'modal-actions';
@@ -447,12 +707,13 @@ export function mountPrompter(
   retakeBtn.textContent = 'Rekam Ulang';
 
   modalActions.append(downloadLink, shareBtn, retakeBtn);
-  recModal.append(recModalHeader, recordedPreview, recordedMeta, modalActions);
+  recModal.append(recModalHeader, recordedPreview, recordedMeta, recordedAudioWarn, modalActions);
   recModalBackdrop.appendChild(recModal);
 
   screen.append(
     pageTitle,
     videoEl,
+    monitorAudioEl,
     cameraTapZone,
     scriptBand,
     statusLayer,
@@ -466,6 +727,9 @@ export function mountPrompter(
 
   // Runtime state
   let activeStream: MediaStream | null = null;
+  let activeActualInfo: CameraActualInfo | null = null;
+  let activeHasAudio = false;
+  let cameraRequestSeq = 0;
   let controlsHidden = false;
   let hideTimerId: number | null = null;
   let countdownTimerId: number | null = null;
@@ -475,6 +739,7 @@ export function mountPrompter(
 
   const wakeLock = new ScreenWakeLock();
   const recorder = new VideoRecorder();
+  const audioLevelMonitor = new AudioLevelMonitor();
 
   const scroller = new TeleprompterScroller({
     onOffsetChange: (offset, progress) => {
@@ -529,12 +794,151 @@ export function mountPrompter(
     playBtn.setAttribute('aria-label', playing ? 'Jeda gulir' : 'Mulai gulir');
   };
 
+  const syncMediaLockState = (): void => {
+    const locked = recorder.isRecording();
+    recordingLockHint.hidden = !locked;
+
+    facingFrontBtn.disabled = locked;
+    facingBackBtn.disabled = locked;
+    videoDeviceSelect.disabled = locked;
+    res720Btn.disabled = locked;
+    res1080Btn.disabled = locked;
+    res4kBtn.disabled = locked;
+    fps30Btn.disabled = locked;
+    fps60Btn.disabled = locked;
+    audioEnabledInput.disabled = locked;
+    audioInputSelect.disabled = locked || !settings.audioEnabled;
+    voiceEnhancementInput.disabled = locked || !settings.audioEnabled;
+    audioOutputSelect.disabled = locked;
+    audioMonitorInput.disabled = locked || !settings.audioEnabled;
+  };
+
   const syncRecordButton = (): void => {
     const recording = recorder.isRecording();
     recBtn.classList.toggle('is-recording', recording);
     recBtn.innerHTML = recording ? ICONS.stop : ICONS.record;
     recBtn.setAttribute('aria-label', recording ? 'Hentikan rekaman' : 'Mulai rekam video');
     recBadge.hidden = !recording;
+    syncMediaLockState();
+  };
+
+  const updateMicVisualState = (hasAudio: boolean, levelPct = 0): void => {
+    micIconEl.innerHTML = hasAudio ? ICONS.mic : ICONS.micOff;
+    micMeterWrap.classList.toggle('is-muted', !hasAudio);
+    micMeterTrack.hidden = !hasAudio;
+    micStateText.hidden = hasAudio;
+    micMeterFill.style.width = `${Math.max(0, Math.min(100, levelPct))}%`;
+    micMeterWrap.setAttribute(
+      'aria-label',
+      hasAudio ? 'Mikrofon aktif' : 'Mikrofon tidak aktif'
+    );
+  };
+
+  const syncCameraReadout = (): void => {
+    if (!activeActualInfo) {
+      camStatusPill.hidden = true;
+      actualCamInfo.textContent = 'Kamera belum aktif.';
+      updateMicVisualState(false, 0);
+      return;
+    }
+
+    const tier = formatResolutionTier(activeActualInfo.width, activeActualInfo.height);
+    const fpsPart = activeActualInfo.fps ? ` · ${activeActualInfo.fps}fps` : '';
+    camStatusText.textContent = `${tier}${fpsPart}`;
+    camStatusPill.hidden = false;
+
+    const labelPart = activeActualInfo.cameraLabel ? ` (${activeActualInfo.cameraLabel})` : '';
+    const fpsLong = activeActualInfo.fps ? ` @ ${activeActualInfo.fps} fps` : '';
+    actualCamInfo.textContent = `Aktif: ${activeActualInfo.width}x${activeActualInfo.height}${fpsLong}${labelPart}`;
+  };
+
+  const stopAudioMonitor = (): void => {
+    audioLevelMonitor.stop();
+    monitorAudioEl.pause();
+    monitorAudioEl.srcObject = null;
+    updateMicVisualState(false, 0);
+  };
+
+  const syncAudioMonitorPlayback = (): void => {
+    if (!activeStream || !activeHasAudio || !settings.audioMonitoring) {
+      monitorAudioEl.pause();
+      monitorAudioEl.srcObject = null;
+      return;
+    }
+    const audioTracks = activeStream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      monitorAudioEl.pause();
+      monitorAudioEl.srcObject = null;
+      return;
+    }
+    monitorAudioEl.srcObject = new MediaStream(audioTracks);
+    monitorAudioEl.muted = false;
+    monitorAudioEl.volume = 1;
+    void applyAudioOutputDevice(monitorAudioEl, settings.audioOutputId);
+    void monitorAudioEl.play().catch(() => undefined);
+  };
+
+  const populateSelectOptions = (
+    selectEl: HTMLSelectElement,
+    defaultLabel: string,
+    items: Array<{ deviceId: string; label: string }>,
+    selectedId: string
+  ): void => {
+    selectEl.innerHTML = '';
+    const defaultOpt = document.createElement('option');
+    defaultOpt.value = '';
+    defaultOpt.textContent = defaultLabel;
+    selectEl.appendChild(defaultOpt);
+
+    let foundSelected = selectedId === '';
+    for (const item of items) {
+      const opt = document.createElement('option');
+      opt.value = item.deviceId;
+      opt.textContent = item.label;
+      if (item.deviceId === selectedId) {
+        foundSelected = true;
+      }
+      selectEl.appendChild(opt);
+    }
+
+    selectEl.value = foundSelected ? selectedId : '';
+  };
+
+  const applyDeviceInventory = (inventory: MediaDeviceInventory): void => {
+    videoDeviceRow.hidden = inventory.cameras.length <= 1;
+    populateSelectOptions(
+      videoDeviceSelect,
+      'Otomatis (sesuai lensa)',
+      inventory.cameras,
+      settings.videoDeviceId
+    );
+    populateSelectOptions(
+      audioInputSelect,
+      'Mikrofon default perangkat',
+      inventory.microphones,
+      settings.audioInputId
+    );
+
+    const canSelectOutput =
+      inventory.supportsAudioOutputSelection || isAudioOutputSelectionSupported();
+    audioOutputSelect.hidden = !canSelectOutput;
+    audioOutputRoutingHint.hidden = canSelectOutput;
+    if (canSelectOutput) {
+      populateSelectOptions(
+        audioOutputSelect,
+        'Speaker / Output default',
+        inventory.speakers,
+        settings.audioOutputId
+      );
+    }
+  };
+
+  const refreshMediaDevices = async (): Promise<void> => {
+    const inventory = await listMediaDevices();
+    if (isDestroyed) {
+      return;
+    }
+    applyDeviceInventory(inventory);
   };
 
   const recalculateMetrics = (preserveRatio: boolean): void => {
@@ -571,6 +975,23 @@ export function mountPrompter(
     alignLeftBtn.setAttribute('aria-pressed', String(settings.textAlign === 'left'));
     countdownInput.checked = settings.countdownSec === 3;
     mirrorInput.checked = settings.mirrorCamera;
+
+    facingFrontBtn.setAttribute('aria-pressed', String(settings.cameraFacing === 'user'));
+    facingBackBtn.setAttribute('aria-pressed', String(settings.cameraFacing === 'environment'));
+    res720Btn.setAttribute('aria-pressed', String(settings.videoResolution === '720p'));
+    res1080Btn.setAttribute('aria-pressed', String(settings.videoResolution === '1080p'));
+    res4kBtn.setAttribute('aria-pressed', String(settings.videoResolution === '4k'));
+    fps30Btn.setAttribute('aria-pressed', String(settings.videoFps === 30));
+    fps60Btn.setAttribute('aria-pressed', String(settings.videoFps === 60));
+
+    audioEnabledInput.checked = settings.audioEnabled;
+    voiceEnhancementInput.checked = settings.voiceEnhancement;
+    audioMonitorInput.checked = settings.audioMonitoring;
+    videoDeviceSelect.value = settings.videoDeviceId;
+    audioInputSelect.value = settings.audioInputId;
+    audioOutputSelect.value = settings.audioOutputId;
+
+    syncMediaLockState();
 
     scroller.setConfig(settings.speed, settings.fontSize);
     requestAnimationFrame(() => recalculateMetrics(preserveRatio));
@@ -661,6 +1082,7 @@ export function mountPrompter(
     pausePlayback();
     sheetBackdrop.hidden = false;
     settingsBtn.setAttribute('aria-expanded', 'true');
+    void refreshMediaDevices();
     closeSheetBtn.focus();
   };
 
@@ -683,15 +1105,26 @@ export function mountPrompter(
     revokeLastRecorded();
     lastRecorded = video;
     recordedPreview.src = video.url;
-    recordedMeta.textContent = `${formatDuration(video.durationSec)} · ${formatFileSize(video.blob.size)} · ${video.extension.toUpperCase()}`;
+    recordedPreview.muted = false;
+    recordedPreview.volume = 1;
+    void applyAudioOutputDevice(recordedPreview, settings.audioOutputId);
+
+    const audioLabel = video.hasAudio ? 'Dengan suara' : 'Tanpa suara';
+    recordedMeta.textContent = `${formatDuration(video.durationSec)} · ${formatFileSize(video.blob.size)} · ${video.extension.toUpperCase()} · ${video.width}x${video.height} · ${audioLabel}`;
+    recordedAudioWarn.hidden = video.hasAudio;
 
     downloadLink.href = video.url;
     downloadLink.download = video.filename;
 
     // Show Web Share option when device supports sharing video files (useful on iOS).
-    const file = new File([video.blob], video.filename, { type: video.mimeType });
-    const canShareFile =
-      typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+    let canShareFile = false;
+    try {
+      const file = new File([video.blob], video.filename, { type: video.mimeType });
+      canShareFile =
+        typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+    } catch {
+      canShareFile = false;
+    }
     shareBtn.hidden = !canShareFile;
 
     recModalBackdrop.hidden = false;
@@ -739,17 +1172,31 @@ export function mountPrompter(
   };
 
   const initCamera = async (): Promise<void> => {
+    const reqId = ++cameraRequestSeq;
     loadingCard.hidden = false;
     errorCard.hidden = true;
     audioNoticeCard.hidden = true;
     recBtn.disabled = true;
 
+    stopAudioMonitor();
     stopCameraStream(activeStream, videoEl);
     activeStream = null;
+    activeActualInfo = null;
+    activeHasAudio = false;
+    syncCameraReadout();
 
-    const result = await startFrontCamera(videoEl);
-    if (isDestroyed) {
-      stopCameraStream(result.stream, videoEl);
+    const result = await startCamera(videoEl, {
+      facingMode: settings.cameraFacing,
+      resolution: settings.videoResolution,
+      fps: settings.videoFps,
+      videoDeviceId: settings.videoDeviceId,
+      audioEnabled: settings.audioEnabled,
+      audioInputId: settings.audioInputId,
+      voiceEnhancement: settings.voiceEnhancement
+    });
+
+    if (isDestroyed || reqId !== cameraRequestSeq) {
+      stopCameraStream(result.stream, null);
       return;
     }
 
@@ -758,12 +1205,37 @@ export function mountPrompter(
       errorText.textContent = result.errorMessage ?? 'Kamera tidak tersedia.';
       errorCard.hidden = false;
       recBtn.disabled = true;
+      syncCameraReadout();
       return;
     }
 
     activeStream = result.stream;
-    audioNoticeCard.hidden = result.hasAudio;
+    activeActualInfo = result.actual;
+    activeHasAudio = result.hasAudio;
+    syncCameraReadout();
+
+    if (result.hasAudio) {
+      updateMicVisualState(true, 0);
+      audioLevelMonitor.start(result.stream, (levelPct) => {
+        if (!isDestroyed && activeHasAudio) {
+          updateMicVisualState(true, levelPct);
+        }
+      });
+      syncAudioMonitorPlayback();
+      audioNoticeCard.hidden = true;
+    } else {
+      updateMicVisualState(false, 0);
+      if (result.audioMutedBySetting) {
+        audioNoticeCard.hidden = true;
+      } else {
+        audioNoticeText.textContent =
+          result.audioErrorMessage ?? 'Mikrofon tidak aktif. Video akan direkam tanpa suara.';
+        audioNoticeCard.hidden = false;
+      }
+    }
+
     recBtn.disabled = !isRecordingSupported();
+    void refreshMediaDevices();
   };
 
   // Pointer drag / tap on script viewport
@@ -780,7 +1252,11 @@ export function mountPrompter(
     pointerStartY = e.clientY;
     pointerLastY = e.clientY;
     pointerMoved = false;
-    scriptViewport.setPointerCapture(e.pointerId);
+    try {
+      scriptViewport.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on browsers that restrict synthetic/cancelled touches.
+    }
   };
 
   const onPointerMove = (e: PointerEvent): void => {
@@ -806,8 +1282,12 @@ export function mountPrompter(
     if (activePointerId !== e.pointerId) {
       return;
     }
-    if (scriptViewport.hasPointerCapture(e.pointerId)) {
-      scriptViewport.releasePointerCapture(e.pointerId);
+    try {
+      if (scriptViewport.hasPointerCapture(e.pointerId)) {
+        scriptViewport.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors when touch was cancelled by the OS.
     }
     activePointerId = null;
     if (!pointerMoved) {
@@ -867,6 +1347,11 @@ export function mountPrompter(
   });
 
   retryBtn.addEventListener('click', () => {
+    void initCamera();
+  });
+
+  enableMicBtn.addEventListener('click', () => {
+    updateSettings({ audioEnabled: true });
     void initCamera();
   });
 
@@ -942,6 +1427,116 @@ export function mountPrompter(
     updateSettings({ mirrorCamera: mirrorInput.checked });
   });
 
+  facingFrontBtn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ cameraFacing: 'user', mirrorCamera: true, videoDeviceId: '' });
+    void initCamera();
+  });
+
+  facingBackBtn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ cameraFacing: 'environment', mirrorCamera: false, videoDeviceId: '' });
+    void initCamera();
+  });
+
+  videoDeviceSelect.addEventListener('change', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoDeviceId: videoDeviceSelect.value });
+    void initCamera();
+  });
+
+  res720Btn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoResolution: '720p' });
+    void initCamera();
+  });
+
+  res1080Btn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoResolution: '1080p' });
+    void initCamera();
+  });
+
+  res4kBtn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoResolution: '4k' });
+    void initCamera();
+  });
+
+  fps30Btn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoFps: 30 });
+    void initCamera();
+  });
+
+  fps60Btn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoFps: 60 });
+    void initCamera();
+  });
+
+  audioEnabledInput.addEventListener('change', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ audioEnabled: audioEnabledInput.checked });
+    void initCamera();
+  });
+
+  audioInputSelect.addEventListener('change', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ audioInputId: audioInputSelect.value });
+    void initCamera();
+  });
+
+  voiceEnhancementInput.addEventListener('change', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ voiceEnhancement: voiceEnhancementInput.checked });
+    void initCamera();
+  });
+
+  audioOutputSelect.addEventListener('change', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ audioOutputId: audioOutputSelect.value });
+    void applyAudioOutputDevice(monitorAudioEl, settings.audioOutputId);
+    void applyAudioOutputDevice(recordedPreview, settings.audioOutputId);
+  });
+
+  audioMonitorInput.addEventListener('change', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ audioMonitoring: audioMonitorInput.checked });
+    syncAudioMonitorPlayback();
+  });
+
+  const handleDeviceChange = (): void => {
+    void refreshMediaDevices();
+  };
+  navigator.mediaDevices?.addEventListener?.('devicechange', handleDeviceChange);
+
   const handleVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden' && scroller.isPlaying()) {
       pausePlayback();
@@ -971,6 +1566,12 @@ export function mountPrompter(
   });
 
   applySettings(false);
+  applyDeviceInventory({
+    cameras: [],
+    microphones: [],
+    speakers: [],
+    supportsAudioOutputSelection: isAudioOutputSelectionSupported()
+  });
   void wakeLock.enable();
   void initCamera();
 
@@ -983,12 +1584,14 @@ export function mountPrompter(
       scroller.destroy();
       detachKeyboard();
       resizeObserver.disconnect();
+      navigator.mediaDevices?.removeEventListener?.('devicechange', handleDeviceChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       scriptViewport.removeEventListener('pointerdown', onPointerDown);
       scriptViewport.removeEventListener('pointermove', onPointerMove);
       scriptViewport.removeEventListener('pointerup', onPointerUp);
       scriptViewport.removeEventListener('pointercancel', onPointerUp);
       scriptViewport.removeEventListener('wheel', onWheel);
+      stopAudioMonitor();
       stopCameraStream(activeStream, videoEl);
       revokeLastRecorded();
       void wakeLock.disable();

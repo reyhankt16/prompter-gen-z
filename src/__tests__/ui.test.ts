@@ -98,16 +98,32 @@ describe('UI click-through', () => {
     view.destroy();
   });
 
-  it('exercises prompter settings, camera error fallback, recording, and escape handling', async () => {
-    const fakeTrack = { stop: vi.fn() };
+  it('exercises prompter settings, camera/audio controls, recording lock, and escape handling', async () => {
+    const fakeVideoTrack = {
+      label: 'Front HD',
+      stop: vi.fn(),
+      getSettings: () => ({ width: 1920, height: 1080, frameRate: 30, facingMode: 'user' })
+    };
+    const fakeAudioTrack = {
+      label: 'Built-in Mic',
+      stop: vi.fn(),
+      getSettings: () => ({ deviceId: 'mic-default' })
+    };
     const fakeStream = {
-      getTracks: () => [fakeTrack],
-      getAudioTracks: () => [fakeTrack]
+      getTracks: () => [fakeVideoTrack, fakeAudioTrack],
+      getVideoTracks: () => [fakeVideoTrack],
+      getAudioTracks: () => [fakeAudioTrack]
     } as unknown as MediaStream;
 
+    const getUserMedia = vi.fn().mockResolvedValue(fakeStream);
     Object.defineProperty(navigator, 'mediaDevices', {
       value: {
-        getUserMedia: vi.fn().mockResolvedValue(fakeStream)
+        getUserMedia,
+        enumerateDevices: vi.fn().mockResolvedValue([
+          { deviceId: 'cam-1', kind: 'videoinput', label: 'Kamera Depan' },
+          { deviceId: 'cam-2', kind: 'videoinput', label: 'Kamera Belakang' },
+          { deviceId: 'mic-1', kind: 'audioinput', label: 'Mic Eksternal' }
+        ])
       },
       configurable: true
     });
@@ -134,7 +150,7 @@ describe('UI click-through', () => {
     );
 
     // Allow initCamera promise to settle.
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 15));
 
     const playBtn = root.querySelector('.ctrl-btn-play') as HTMLButtonElement;
     const recBtn = root.querySelector('.ctrl-btn-rec') as HTMLButtonElement;
@@ -142,9 +158,12 @@ describe('UI click-through', () => {
     const settingsBtn = root.querySelector('button[aria-label="Buka pengaturan"]') as HTMLButtonElement;
     const sheetBackdrop = root.querySelector('.sheet-backdrop') as HTMLElement;
     const videoEl = root.querySelector('video.camera-feed') as HTMLVideoElement;
+    const camStatusPill = root.querySelector('.cam-status-pill') as HTMLElement;
 
     expect(recBtn.disabled).toBe(false);
     expect(videoEl.classList.contains('is-mirrored')).toBe(true);
+    expect(camStatusPill.hidden).toBe(false);
+    expect(camStatusPill.textContent).toContain('1080p');
 
     // Toggle mirror button
     mirrorBtn.click();
@@ -157,8 +176,9 @@ describe('UI click-through', () => {
     playBtn.click();
     expect(playBtn.getAttribute('aria-label')).toBe('Mulai gulir');
 
-    // Open settings sheet -> adjusts font size and speed -> Escape closes
+    // Open settings sheet -> adjusts font, speed, camera lens, resolution, and mic
     settingsBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
     expect(sheetBackdrop.hidden).toBe(false);
 
     const fontPlus = root.querySelector('button[aria-label="Perbesar tulisan"]') as HTMLButtonElement;
@@ -172,18 +192,56 @@ describe('UI click-through', () => {
       expect.objectContaining({ speed: 4 })
     );
 
+    // Switching to back camera disables mirror automatically
+    const backLensBtn = Array.from(root.querySelectorAll('.seg-btn')).find(
+      (b) => b.textContent === 'Belakang'
+    ) as HTMLButtonElement;
+    backLensBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(videoEl.classList.contains('is-mirrored')).toBe(false);
+    expect(onSettingsChange).toHaveBeenCalledWith(
+      expect.objectContaining({ cameraFacing: 'environment', mirrorCamera: false })
+    );
+
+    // Switch resolution to 4K
+    const res4kBtn = Array.from(root.querySelectorAll('.seg-btn')).find(
+      (b) => b.textContent === '4K'
+    ) as HTMLButtonElement;
+    res4kBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSettingsChange).toHaveBeenCalledWith(
+      expect.objectContaining({ videoResolution: '4k' })
+    );
+
+    // Select external mic
+    const micSelect = root.querySelector('#ctrl-audio-input') as HTMLSelectElement;
+    expect(micSelect.options.length).toBe(2);
+    micSelect.value = 'mic-1';
+    micSelect.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSettingsChange).toHaveBeenCalledWith(
+      expect.objectContaining({ audioInputId: 'mic-1' })
+    );
+
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(sheetBackdrop.hidden).toBe(true);
 
-    // Record -> Stop -> opens Recorded Video modal with download link
+    // Record -> locks camera/audio controls -> Stop -> opens Recorded Video modal with audio metadata
     recBtn.click();
     expect(recBtn.classList.contains('is-recording')).toBe(true);
+    expect(res4kBtn.disabled).toBe(true);
+    expect(micSelect.disabled).toBe(true);
+
     recBtn.click();
     await new Promise((r) => setTimeout(r, 10));
+    expect(res4kBtn.disabled).toBe(false);
 
     const downloadLink = root.querySelector('.modal-actions a[download]') as HTMLAnchorElement;
+    const recordedMeta = root.querySelector('.recorded-meta') as HTMLElement;
     expect(downloadLink.getAttribute('href')).toBe('blob:fake-video-url');
     expect(downloadLink.download).toMatch(/^prompter-gen-z-.*\.mp4$/);
+    expect(recordedMeta.textContent).toContain('1920x1080');
+    expect(recordedMeta.textContent).toContain('Dengan suara');
 
     // Escape closes modal, second Escape exits to editor
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
@@ -191,6 +249,65 @@ describe('UI click-through', () => {
     expect(onExit).toHaveBeenCalledTimes(1);
 
     view.destroy();
-    expect(fakeTrack.stop).toHaveBeenCalled();
+    expect(fakeVideoTrack.stop).toHaveBeenCalled();
+    expect(fakeAudioTrack.stop).toHaveBeenCalled();
+  });
+
+  it('shows Aktifkan Mic action when mic fails and retries on click', async () => {
+    const fakeVideoTrack = {
+      label: 'Front HD',
+      stop: vi.fn(),
+      getSettings: () => ({ width: 1280, height: 720, frameRate: 30 })
+    };
+    const fakeAudioTrack = {
+      label: 'Mic',
+      stop: vi.fn(),
+      getSettings: () => ({ deviceId: 'mic-1' })
+    };
+    const videoOnlyStream = {
+      getTracks: () => [fakeVideoTrack],
+      getVideoTracks: () => [fakeVideoTrack],
+      getAudioTracks: () => []
+    } as unknown as MediaStream;
+    const fullStream = {
+      getTracks: () => [fakeVideoTrack, fakeAudioTrack],
+      getVideoTracks: () => [fakeVideoTrack],
+      getAudioTracks: () => [fakeAudioTrack]
+    } as unknown as MediaStream;
+
+    const getUserMedia = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
+      .mockResolvedValueOnce(videoOnlyStream)
+      .mockResolvedValueOnce(fullStream);
+
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true
+    });
+    HTMLMediaElement.prototype.play = vi.fn().mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.pause = vi.fn();
+    HTMLMediaElement.prototype.load = vi.fn();
+
+    const view = mountPrompter(
+      root,
+      'Uji coba mic',
+      { ...DEFAULT_SETTINGS, countdownSec: 0 },
+      vi.fn(),
+      vi.fn()
+    );
+
+    await new Promise((r) => setTimeout(r, 15));
+
+    const enableMicBtn = Array.from(root.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Aktifkan Mic'
+    ) as HTMLButtonElement;
+    expect(enableMicBtn.closest('.status-card')?.hasAttribute('hidden')).toBe(false);
+
+    enableMicBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(enableMicBtn.closest('.status-card')?.hasAttribute('hidden')).toBe(true);
+
+    view.destroy();
   });
 });
