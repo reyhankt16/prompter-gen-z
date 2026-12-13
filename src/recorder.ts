@@ -8,6 +8,7 @@ export interface RecordedVideo {
   hasAudio: boolean;
   width: number;
   height: number;
+  fps: number | null;
 }
 
 export interface BitratePreset {
@@ -15,22 +16,45 @@ export interface BitratePreset {
   audioBitsPerSecond: number;
 }
 
-export function selectBitratePreset(width: number, height: number): BitratePreset {
+export interface RecorderStartHint {
+  width?: number;
+  height?: number;
+  fps?: number | null;
+}
+
+export function selectBitratePreset(width: number, height: number, fps = 30): BitratePreset {
   const longEdge = Math.max(width, height);
   const shortEdge = Math.min(width, height);
+  const isHighFps = fps >= 50;
 
   if (longEdge >= 3840 || shortEdge >= 2160) {
-    return { videoBitsPerSecond: 22_000_000, audioBitsPerSecond: 128_000 };
+    return {
+      videoBitsPerSecond: isHighFps ? 45_000_000 : 28_000_000,
+      audioBitsPerSecond: 128_000
+    };
+  }
+  if (longEdge >= 2560 || shortEdge >= 1440) {
+    return {
+      videoBitsPerSecond: isHighFps ? 24_000_000 : 16_000_000,
+      audioBitsPerSecond: 128_000
+    };
   }
   if (longEdge >= 1920 || shortEdge >= 1080) {
-    return { videoBitsPerSecond: 10_000_000, audioBitsPerSecond: 128_000 };
+    return {
+      videoBitsPerSecond: isHighFps ? 16_000_000 : 10_000_000,
+      audioBitsPerSecond: 128_000
+    };
   }
-  return { videoBitsPerSecond: 5_000_000, audioBitsPerSecond: 128_000 };
+  return {
+    videoBitsPerSecond: isHighFps ? 8_000_000 : 5_000_000,
+    audioBitsPerSecond: 128_000
+  };
 }
 
 const MIME_CANDIDATES = [
   'video/mp4;codecs=avc1,mp4a.40.2',
   'video/mp4',
+  'video/webm;codecs=h264,opus',
   'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
   'video/webm'
@@ -94,15 +118,20 @@ export class VideoRecorder {
   private timerId: number | null = null;
   private activeMimeType = '';
   private activeHasAudio = false;
-  private activeWidth = 1280;
-  private activeHeight = 720;
+  private activeWidth = 1920;
+  private activeHeight = 1080;
+  private activeFps: number | null = null;
   private onTick: ((elapsedSec: number) => void) | null = null;
 
   public isRecording(): boolean {
     return this.recorder !== null && this.recorder.state === 'recording';
   }
 
-  public start(stream: MediaStream, onTick: (elapsedSec: number) => void): void {
+  public start(
+    stream: MediaStream,
+    onTick: (elapsedSec: number) => void,
+    hint?: RecorderStartHint
+  ): void {
     if (!isRecordingSupported()) {
       throw new Error('Browser ini tidak mendukung perekaman video.');
     }
@@ -119,11 +148,29 @@ export class VideoRecorder {
     const vSettings =
       videoTrack && typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
     this.activeWidth =
-      typeof vSettings.width === 'number' && vSettings.width > 0 ? vSettings.width : 1280;
+      typeof vSettings.width === 'number' && vSettings.width > 0
+        ? vSettings.width
+        : hint?.width && hint.width > 0
+          ? hint.width
+          : 1920;
     this.activeHeight =
-      typeof vSettings.height === 'number' && vSettings.height > 0 ? vSettings.height : 720;
+      typeof vSettings.height === 'number' && vSettings.height > 0
+        ? vSettings.height
+        : hint?.height && hint.height > 0
+          ? hint.height
+          : 1080;
+    this.activeFps =
+      typeof vSettings.frameRate === 'number' && vSettings.frameRate > 0
+        ? Math.round(vSettings.frameRate)
+        : hint?.fps && hint.fps > 0
+          ? Math.round(hint.fps)
+          : null;
 
-    const bitrates = selectBitratePreset(this.activeWidth, this.activeHeight);
+    const bitrates = selectBitratePreset(
+      this.activeWidth,
+      this.activeHeight,
+      this.activeFps ?? 30
+    );
     const fullOptions: MediaRecorderOptions = {
       ...(this.activeMimeType ? { mimeType: this.activeMimeType } : {}),
       videoBitsPerSecond: bitrates.videoBitsPerSecond,
@@ -208,7 +255,8 @@ export class VideoRecorder {
           durationSec,
           hasAudio: this.activeHasAudio,
           width: this.activeWidth,
-          height: this.activeHeight
+          height: this.activeHeight,
+          fps: this.activeFps
         });
       };
 

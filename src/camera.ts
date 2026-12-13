@@ -10,6 +10,14 @@ export interface CameraStartOptions {
   voiceEnhancement?: boolean;
 }
 
+export interface CameraCapabilitiesInfo {
+  maxWidth: number | null;
+  maxHeight: number | null;
+  maxFps: number | null;
+  supportedResolutions: VideoResolutionPreset[];
+  supports60fps: boolean | null;
+}
+
 export interface CameraActualInfo {
   width: number;
   height: number;
@@ -19,6 +27,8 @@ export interface CameraActualInfo {
   micLabel: string;
   videoDeviceId: string;
   audioDeviceId: string;
+  capabilities: CameraCapabilitiesInfo | null;
+  mismatchNote: string | null;
 }
 
 export interface CameraStartResult {
@@ -43,19 +53,34 @@ export interface MediaDeviceInventory {
   supportsAudioOutputSelection: boolean;
 }
 
-export const VIDEO_RESOLUTION_DIMENSIONS: Record<
-  VideoResolutionPreset,
+type InternalResolutionTier = VideoResolutionPreset | '720p';
+
+const INTERNAL_RESOLUTION_DIMENSIONS: Record<
+  InternalResolutionTier,
   { width: number; height: number; label: string }
 > = {
   '720p': { width: 1280, height: 720, label: '720p' },
   '1080p': { width: 1920, height: 1080, label: '1080p' },
+  '2k': { width: 2560, height: 1440, label: '2K' },
   '4k': { width: 3840, height: 2160, label: '4K' }
+};
+
+export const VIDEO_RESOLUTION_DIMENSIONS: Record<
+  VideoResolutionPreset,
+  { width: number; height: number; label: string }
+> = {
+  '1080p': INTERNAL_RESOLUTION_DIMENSIONS['1080p'],
+  '2k': INTERNAL_RESOLUTION_DIMENSIONS['2k'],
+  '4k': INTERNAL_RESOLUTION_DIMENSIONS['4k']
 };
 
 export function formatResolutionTier(width: number, height: number): string {
   const longEdge = Math.max(width, height);
   if (longEdge >= 3840) {
     return '4K';
+  }
+  if (longEdge >= 2560) {
+    return '2K';
   }
   if (longEdge >= 1920) {
     return '1080p';
@@ -192,34 +217,195 @@ function isConstraintOrDeviceError(err: unknown): boolean {
   );
 }
 
-function buildResolutionFallbackOrder(requested: VideoResolutionPreset): Array<VideoResolutionPreset | null> {
+interface VideoConstraintCandidate {
+  resolution: InternalResolutionTier | null;
+  targetFps: VideoFpsOption | null;
+  strictResolution: boolean;
+  strictFps: boolean;
+  portraitDimensions: boolean;
+  disableResizeMode: boolean;
+}
+
+function isPortraitViewport(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  return window.innerHeight > window.innerWidth;
+}
+
+function supportsResizeModeConstraint(): boolean {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getSupportedConstraints !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    const supported = navigator.mediaDevices.getSupportedConstraints() as MediaTrackSupportedConstraints & {
+      resizeMode?: boolean;
+    };
+    return Boolean(supported?.resizeMode);
+  } catch {
+    return false;
+  }
+}
+
+function buildResolutionFallbackOrder(requested: VideoResolutionPreset): InternalResolutionTier[] {
   if (requested === '4k') {
-    return ['4k', '1080p', '720p', null];
+    return ['4k', '2k', '1080p', '720p'];
   }
-  if (requested === '1080p') {
-    return ['1080p', '720p', null];
+  if (requested === '2k') {
+    return ['2k', '1080p', '720p'];
   }
-  return ['720p', null];
+  return ['1080p', '720p'];
+}
+
+function buildCandidatePlan(
+  requestedResolution: VideoResolutionPreset,
+  requestedFps: VideoFpsOption,
+  isPortrait: boolean,
+  supportsResizeMode: boolean
+): VideoConstraintCandidate[] {
+  const resLadder = buildResolutionFallbackOrder(requestedResolution);
+  const orientations = isPortrait ? [true, false] : [false];
+  const candidates: VideoConstraintCandidate[] = [];
+
+  if (requestedFps === 60) {
+    // Prioritize locking 60fps across strict resolution tiers before dropping to 30fps.
+    for (const res of resLadder) {
+      for (const portraitDimensions of orientations) {
+        candidates.push({
+          resolution: res,
+          targetFps: 60,
+          strictResolution: true,
+          strictFps: true,
+          portraitDimensions,
+          disableResizeMode: supportsResizeMode
+        });
+      }
+    }
+
+    // Retry strict 60fps without rigid resolution min bounds for non-16:9 sensors (e.g. 4:3).
+    candidates.push({
+      resolution: requestedResolution,
+      targetFps: 60,
+      strictResolution: false,
+      strictFps: true,
+      portraitDimensions: isPortrait,
+      disableResizeMode: false
+    });
+    if (requestedResolution !== '1080p') {
+      candidates.push({
+        resolution: '1080p',
+        targetFps: 60,
+        strictResolution: false,
+        strictFps: true,
+        portraitDimensions: isPortrait,
+        disableResizeMode: false
+      });
+    }
+    candidates.push({
+      resolution: null,
+      targetFps: 60,
+      strictResolution: false,
+      strictFps: true,
+      portraitDimensions: false,
+      disableResizeMode: false
+    });
+
+    // Fall back to highest supported resolution at soft 60fps then 30fps if 60fps is unavailable.
+    candidates.push({
+      resolution: requestedResolution,
+      targetFps: 60,
+      strictResolution: true,
+      strictFps: false,
+      portraitDimensions: false,
+      disableResizeMode: false
+    });
+    for (const res of resLadder) {
+      for (const portraitDimensions of orientations) {
+        candidates.push({
+          resolution: res,
+          targetFps: 30,
+          strictResolution: true,
+          strictFps: false,
+          portraitDimensions,
+          disableResizeMode: supportsResizeMode
+        });
+      }
+    }
+  } else {
+    for (const res of resLadder) {
+      for (const portraitDimensions of orientations) {
+        candidates.push({
+          resolution: res,
+          targetFps: 30,
+          strictResolution: true,
+          strictFps: false,
+          portraitDimensions,
+          disableResizeMode: supportsResizeMode
+        });
+      }
+    }
+  }
+
+  candidates.push({
+    resolution: requestedResolution,
+    targetFps: 30,
+    strictResolution: false,
+    strictFps: false,
+    portraitDimensions: isPortrait,
+    disableResizeMode: false
+  });
+  candidates.push({
+    resolution: null,
+    targetFps: null,
+    strictResolution: false,
+    strictFps: false,
+    portraitDimensions: false,
+    disableResizeMode: false
+  });
+
+  return candidates;
 }
 
 function buildVideoConstraint(
   facingMode: CameraFacingMode,
-  resolution: VideoResolutionPreset | null,
-  fps: VideoFpsOption | null,
+  candidate: VideoConstraintCandidate,
   videoDeviceId: string
 ): MediaTrackConstraints {
-  const constraint: MediaTrackConstraints = videoDeviceId
+  const constraint: MediaTrackConstraints & { resizeMode?: string } = videoDeviceId
     ? { deviceId: { exact: videoDeviceId } }
     : { facingMode: { ideal: facingMode } };
 
-  if (resolution) {
-    const dims = VIDEO_RESOLUTION_DIMENSIONS[resolution];
-    constraint.width = { ideal: dims.width };
-    constraint.height = { ideal: dims.height };
+  if (candidate.resolution) {
+    const dims = INTERNAL_RESOLUTION_DIMENSIONS[candidate.resolution];
+    const targetWidth = candidate.portraitDimensions ? dims.height : dims.width;
+    const targetHeight = candidate.portraitDimensions ? dims.width : dims.height;
+
+    if (candidate.strictResolution) {
+      // Allow 10% tolerance for vendor sensor modes (e.g. 2560x1440 vs 2304x1440) while blocking tier drops.
+      constraint.width = { min: Math.round(targetWidth * 0.9), ideal: targetWidth };
+      constraint.height = { min: Math.round(targetHeight * 0.9), ideal: targetHeight };
+    } else {
+      constraint.width = { ideal: targetWidth };
+      constraint.height = { ideal: targetHeight };
+    }
   }
-  if (fps) {
-    constraint.frameRate = { ideal: fps };
+
+  if (candidate.targetFps === 60) {
+    constraint.frameRate = candidate.strictFps
+      ? { min: 55, ideal: 60 }
+      : { ideal: 60 };
+  } else if (candidate.targetFps === 30) {
+    constraint.frameRate = { ideal: 30 };
   }
+
+  if (candidate.disableResizeMode) {
+    constraint.resizeMode = 'none';
+  }
+
   return constraint;
 }
 
@@ -238,9 +424,137 @@ function buildAudioConstraint(
   return constraint;
 }
 
+function resolutionRank(width: number, height: number): number {
+  const longEdge = Math.max(width, height);
+  if (longEdge >= 3840) {
+    return 4;
+  }
+  if (longEdge >= 2560) {
+    return 3;
+  }
+  if (longEdge >= 1920) {
+    return 2;
+  }
+  return 1;
+}
+
+function requestedResolutionRank(preset: VideoResolutionPreset): number {
+  if (preset === '4k') {
+    return 4;
+  }
+  if (preset === '2k') {
+    return 3;
+  }
+  return 2;
+}
+
+export function extractCameraCapabilities(
+  videoTrack: MediaStreamTrack | undefined
+): CameraCapabilitiesInfo | null {
+  if (!videoTrack || typeof videoTrack.getCapabilities !== 'function') {
+    return null;
+  }
+
+  try {
+    const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+      width?: { max?: number };
+      height?: { max?: number };
+      frameRate?: { max?: number };
+    };
+    const maxWidth =
+      typeof caps.width?.max === 'number' && Number.isFinite(caps.width.max) && caps.width.max > 0
+        ? Math.round(caps.width.max)
+        : null;
+    const maxHeight =
+      typeof caps.height?.max === 'number' && Number.isFinite(caps.height.max) && caps.height.max > 0
+        ? Math.round(caps.height.max)
+        : null;
+    const maxFps =
+      typeof caps.frameRate?.max === 'number' &&
+      Number.isFinite(caps.frameRate.max) &&
+      caps.frameRate.max > 0
+        ? Math.round(caps.frameRate.max)
+        : null;
+
+    if (maxWidth === null && maxHeight === null && maxFps === null) {
+      return null;
+    }
+
+    const supportedResolutions: VideoResolutionPreset[] = [];
+    if (maxWidth !== null && maxHeight !== null) {
+      const longMax = Math.max(maxWidth, maxHeight);
+      if (longMax >= 1920) {
+        supportedResolutions.push('1080p');
+      }
+      if (longMax >= 2560) {
+        supportedResolutions.push('2k');
+      }
+      if (longMax >= 3840) {
+        supportedResolutions.push('4k');
+      }
+    }
+
+    return {
+      maxWidth,
+      maxHeight,
+      maxFps,
+      supportedResolutions,
+      supports60fps: maxFps !== null ? maxFps >= 55 : null
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildCameraMismatchNote(
+  requestedResolution: VideoResolutionPreset,
+  requestedFps: VideoFpsOption,
+  actualWidth: number,
+  actualHeight: number,
+  actualFps: number | null,
+  capabilities: CameraCapabilitiesInfo | null
+): string | null {
+  const targetRank = requestedResolutionRank(requestedResolution);
+  const actualRank = resolutionRank(actualWidth, actualHeight);
+  const resShortfall = actualRank < targetRank;
+  const fpsShortfall = requestedFps === 60 && actualFps !== null && actualFps < 55;
+
+  if (!resShortfall && !fpsShortfall) {
+    return null;
+  }
+
+  const reqLabel = VIDEO_RESOLUTION_DIMENSIONS[requestedResolution].label;
+  const actTier = formatResolutionTier(actualWidth, actualHeight);
+
+  if (resShortfall && !fpsShortfall && requestedFps === 60) {
+    return `Lensa/browser ini belum membuka ${reqLabel} di 60 fps, sehingga menjaga 60 fps di ${actTier}.`;
+  }
+
+  if (fpsShortfall && !resShortfall) {
+    if (capabilities?.maxFps !== null && capabilities?.maxFps !== undefined && capabilities.maxFps < 55) {
+      return `Sensor/browser untuk lensa ini hanya membuka maks ${capabilities.maxFps} fps. Coba pilih lensa belakang utama di menu perangkat kamera.`;
+    }
+    return `Perangkat belum mengunci 60 fps pada mode ini (berjalan di ${actualFps} fps). Pastikan cahaya cukup atau coba lensa belakang utama.`;
+  }
+
+  if (fpsShortfall && resShortfall) {
+    const capText =
+      capabilities?.maxWidth && capabilities?.maxHeight
+        ? `Maks lensa di browser: ${capabilities.maxWidth}x${capabilities.maxHeight}${capabilities.maxFps ? ` @ ${capabilities.maxFps} fps` : ''}.`
+        : `Berjalan di ${actualWidth}x${actualHeight}${actualFps ? ` @ ${actualFps} fps` : ''}.`;
+    return `${reqLabel} ${requestedFps}fps tidak tersedia pada lensa ini. ${capText}`;
+  }
+
+  if (capabilities?.maxWidth && capabilities?.maxHeight) {
+    return `Lensa di browser melaporkan batas ${capabilities.maxWidth}x${capabilities.maxHeight}, aktif di ${actualWidth}x${actualHeight}.`;
+  }
+  return `Resolusi disesuaikan ke ${actualWidth}x${actualHeight} sesuai kemampuan lensa.`;
+}
+
 function extractActualInfo(
   stream: MediaStream,
   fallbackPreset: VideoResolutionPreset,
+  requestedFps: VideoFpsOption,
   fallbackFacing: CameraFacingMode
 ): CameraActualInfo {
   const fallbackDims = VIDEO_RESOLUTION_DIMENSIONS[fallbackPreset];
@@ -266,6 +580,16 @@ function extractActualInfo(
       ? vSettings.facingMode
       : fallbackFacing;
 
+  const capabilities = extractCameraCapabilities(videoTrack);
+  const mismatchNote = buildCameraMismatchNote(
+    fallbackPreset,
+    requestedFps,
+    width,
+    height,
+    fps,
+    capabilities
+  );
+
   return {
     width,
     height,
@@ -274,8 +598,61 @@ function extractActualInfo(
     cameraLabel: videoTrack?.label ?? '',
     micLabel: audioTrack?.label ?? '',
     videoDeviceId: typeof vSettings.deviceId === 'string' ? vSettings.deviceId : '',
-    audioDeviceId: typeof aSettings.deviceId === 'string' ? aSettings.deviceId : ''
+    audioDeviceId: typeof aSettings.deviceId === 'string' ? aSettings.deviceId : '',
+    capabilities,
+    mismatchNote
   };
+}
+
+async function tryPromoteTrackCapabilities(
+  stream: MediaStream,
+  requestedResolution: VideoResolutionPreset,
+  requestedFps: VideoFpsOption
+): Promise<void> {
+  const videoTrack = stream.getVideoTracks()[0];
+  if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') {
+    return;
+  }
+
+  const caps = extractCameraCapabilities(videoTrack);
+  const settings = typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : {};
+  const currentWidth = typeof settings.width === 'number' ? settings.width : 0;
+  const currentHeight = typeof settings.height === 'number' ? settings.height : 0;
+  const currentFps = typeof settings.frameRate === 'number' ? settings.frameRate : 0;
+
+  const targetDims = VIDEO_RESOLUTION_DIMENSIONS[requestedResolution];
+  const needsFpsBoost =
+    requestedFps === 60 && currentFps > 0 && currentFps < 55 && Boolean(caps?.supports60fps);
+  const currentRank = currentWidth > 0 && currentHeight > 0 ? resolutionRank(currentWidth, currentHeight) : 0;
+  const targetRank = requestedResolutionRank(requestedResolution);
+  const maxLongEdge =
+    caps?.maxWidth && caps?.maxHeight ? Math.max(caps.maxWidth, caps.maxHeight) : 0;
+  const needsResBoost =
+    currentRank > 0 &&
+    currentRank < targetRank &&
+    maxLongEdge >= Math.round(targetDims.width * 0.9);
+
+  if (!needsFpsBoost && !needsResBoost) {
+    return;
+  }
+
+  const patch: MediaTrackConstraints = {};
+  if (needsResBoost) {
+    const isPortraitStream = currentHeight > currentWidth;
+    const w = isPortraitStream ? targetDims.height : targetDims.width;
+    const h = isPortraitStream ? targetDims.width : targetDims.height;
+    patch.width = { min: Math.round(w * 0.9), ideal: w };
+    patch.height = { min: Math.round(h * 0.9), ideal: h };
+  }
+  if (needsFpsBoost) {
+    patch.frameRate = { min: 55, ideal: 60 };
+  }
+
+  try {
+    await videoTrack.applyConstraints(patch);
+  } catch {
+    // Keep the already-working stream if hardware rejects post-start promotion.
+  }
 }
 
 async function acquireStreamWithFallback(
@@ -285,26 +662,29 @@ async function acquireStreamWithFallback(
   videoDeviceId: string,
   audioConstraint: MediaTrackConstraints | false
 ): Promise<MediaStream> {
-  const resOrder = buildResolutionFallbackOrder(resolution);
-  const fpsOrder: Array<VideoFpsOption | null> = fps === 60 ? [60, 30, null] : [30, null];
+  const candidates = buildCandidatePlan(
+    resolution,
+    fps,
+    isPortraitViewport(),
+    supportsResizeModeConstraint()
+  );
   const deviceAttempts = videoDeviceId ? [videoDeviceId, ''] : [''];
 
   let lastError: unknown = null;
 
   for (const devId of deviceAttempts) {
-    for (const res of resOrder) {
-      const fpsCandidates = res === null ? [null] : fpsOrder;
-      for (const targetFps of fpsCandidates) {
-        try {
-          return await navigator.mediaDevices.getUserMedia({
-            video: buildVideoConstraint(facingMode, res, targetFps, devId),
-            audio: audioConstraint
-          });
-        } catch (err) {
-          lastError = err;
-          if (!isConstraintOrDeviceError(err)) {
-            throw err;
-          }
+    for (const candidate of candidates) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: buildVideoConstraint(facingMode, candidate, devId),
+          audio: audioConstraint
+        });
+        await tryPromoteTrackCapabilities(stream, resolution, fps);
+        return stream;
+      } catch (err) {
+        lastError = err;
+        if (!isConstraintOrDeviceError(err)) {
+          throw err;
         }
       }
     }
@@ -346,9 +726,7 @@ export async function startCamera(
   if (!audioEnabled) {
     try {
       const stream = await acquireStreamWithFallback(facingMode, resolution, fps, videoDeviceId, false);
-      const actual = extractActualInfo(stream, resolution, facingMode);
-      videoEl.width = actual.width;
-      videoEl.height = actual.height;
+      const actual = extractActualInfo(stream, resolution, fps, facingMode);
       videoEl.srcObject = stream;
       await videoEl.play().catch(() => undefined);
       return {
@@ -383,9 +761,7 @@ export async function startCamera(
         videoDeviceId,
         buildAudioConstraint(voiceEnhancement, micId)
       );
-      const actual = extractActualInfo(stream, resolution, facingMode);
-      videoEl.width = actual.width;
-      videoEl.height = actual.height;
+      const actual = extractActualInfo(stream, resolution, fps, facingMode);
       videoEl.srcObject = stream;
       await videoEl.play().catch(() => undefined);
       return {
@@ -413,9 +789,7 @@ export async function startCamera(
       videoDeviceId,
       false
     );
-    const actual = extractActualInfo(videoOnlyStream, resolution, facingMode);
-    videoEl.width = actual.width;
-    videoEl.height = actual.height;
+    const actual = extractActualInfo(videoOnlyStream, resolution, fps, facingMode);
     videoEl.srcObject = videoOnlyStream;
     await videoEl.play().catch(() => undefined);
     return {
@@ -439,7 +813,80 @@ export async function startCamera(
 }
 
 export async function startFrontCamera(videoEl: HTMLVideoElement): Promise<CameraStartResult> {
-  return startCamera(videoEl, { facingMode: 'user', resolution: '720p', fps: 30 });
+  return startCamera(videoEl, { facingMode: 'user', resolution: '1080p', fps: 30 });
+}
+
+interface VideoFrameCallbackApi {
+  requestVideoFrameCallback?: (callback: (now: number, metadata: unknown) => void) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+}
+
+/**
+ * Measures live decoded camera FPS via requestVideoFrameCallback when available.
+ */
+export class CameraFpsMonitor {
+  private handle: number | null = null;
+  private videoEl: VideoFrameCallbackApi | null = null;
+  private windowStartMs = 0;
+  private frameCount = 0;
+
+  public start(videoEl: HTMLVideoElement, onFps: (measuredFps: number) => void): boolean {
+    this.stop();
+    const target = videoEl as unknown as VideoFrameCallbackApi;
+    if (typeof target.requestVideoFrameCallback !== 'function') {
+      return false;
+    }
+
+    this.videoEl = target;
+    this.windowStartMs = 0;
+    this.frameCount = 0;
+
+    const tick = (now: number): void => {
+      if (!this.videoEl || this.videoEl !== target) {
+        return;
+      }
+      if (this.windowStartMs === 0) {
+        this.windowStartMs = now;
+        this.frameCount = 0;
+      } else {
+        this.frameCount += 1;
+        const elapsed = now - this.windowStartMs;
+        if (elapsed >= 1000 && this.frameCount >= 4) {
+          const fps = Math.round((this.frameCount * 1000) / elapsed);
+          this.windowStartMs = now;
+          this.frameCount = 0;
+          if (fps > 0 && fps <= 240) {
+            onFps(fps);
+          }
+        }
+      }
+
+      if (typeof target.requestVideoFrameCallback === 'function') {
+        this.handle = target.requestVideoFrameCallback(tick);
+      }
+    };
+
+    this.handle = target.requestVideoFrameCallback(tick);
+    return true;
+  }
+
+  public stop(): void {
+    if (
+      this.handle !== null &&
+      this.videoEl &&
+      typeof this.videoEl.cancelVideoFrameCallback === 'function'
+    ) {
+      try {
+        this.videoEl.cancelVideoFrameCallback(this.handle);
+      } catch {
+        // Ignore cancellation errors on detached video nodes.
+      }
+    }
+    this.handle = null;
+    this.videoEl = null;
+    this.windowStartMs = 0;
+    this.frameCount = 0;
+  }
 }
 
 export function stopCameraStream(

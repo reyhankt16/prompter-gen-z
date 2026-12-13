@@ -15,10 +15,15 @@ describe('camera and audio helpers', () => {
     vi.restoreAllMocks();
   });
 
-  it('requests 4K 60fps constraints and reads actual track settings', async () => {
+  it('requests strict 4K 60fps constraints, reads capabilities, and avoids setting video width/height attributes', async () => {
     const videoTrack = {
-      label: 'Back Ultra Wide',
+      label: 'Back Main',
       stop: vi.fn(),
+      getCapabilities: () => ({
+        width: { max: 3840 },
+        height: { max: 2160 },
+        frameRate: { max: 60 }
+      }),
       getSettings: () => ({
         width: 3840,
         height: 2160,
@@ -40,7 +45,10 @@ describe('camera and audio helpers', () => {
 
     const getUserMedia = vi.fn().mockResolvedValue(fakeStream);
     Object.defineProperty(navigator, 'mediaDevices', {
-      value: { getUserMedia },
+      value: {
+        getUserMedia,
+        getSupportedConstraints: () => ({ resizeMode: true })
+      },
       configurable: true
     });
 
@@ -57,9 +65,10 @@ describe('camera and audio helpers', () => {
     expect(getUserMedia).toHaveBeenCalledWith({
       video: {
         facingMode: { ideal: 'environment' },
-        width: { ideal: 3840 },
-        height: { ideal: 2160 },
-        frameRate: { ideal: 60 }
+        width: { min: 3456, ideal: 3840 },
+        height: { min: 1944, ideal: 2160 },
+        frameRate: { min: 55, ideal: 60 },
+        resizeMode: 'none'
       },
       audio: {
         echoCancellation: false,
@@ -68,26 +77,43 @@ describe('camera and audio helpers', () => {
         deviceId: { exact: 'mic-usb' }
       }
     });
+    expect(videoEl.hasAttribute('width')).toBe(false);
+    expect(videoEl.hasAttribute('height')).toBe(false);
     expect(result.hasAudio).toBe(true);
     expect(result.actual).toEqual({
       width: 3840,
       height: 2160,
       fps: 60,
       facingMode: 'environment',
-      cameraLabel: 'Back Ultra Wide',
+      cameraLabel: 'Back Main',
       micLabel: 'USB-C Mic',
       videoDeviceId: 'cam-4k',
-      audioDeviceId: 'mic-usb'
+      audioDeviceId: 'mic-usb',
+      capabilities: {
+        maxWidth: 3840,
+        maxHeight: 2160,
+        maxFps: 60,
+        supportedResolutions: ['1080p', '2k', '4k'],
+        supports60fps: true
+      },
+      mismatchNote: null
     });
     expect(formatResolutionTier(3840, 2160)).toBe('4K');
+    expect(formatResolutionTier(2560, 1440)).toBe('2K');
+    expect(formatResolutionTier(1440, 2560)).toBe('2K');
     expect(formatResolutionTier(1080, 1920)).toBe('1080p');
   });
 
-  it('falls back down resolution ladder on OverconstrainedError without failing camera', async () => {
+  it('prioritizes 60fps down to 2K/1080p before falling back to 30fps on OverconstrainedError', async () => {
     const videoTrack = {
-      label: 'Front Cam',
+      label: 'Back Main',
       stop: vi.fn(),
-      getSettings: () => ({ width: 1280, height: 720, frameRate: 30, facingMode: 'user' })
+      getCapabilities: () => ({
+        width: { max: 3840 },
+        height: { max: 2160 },
+        frameRate: { max: 60 }
+      }),
+      getSettings: () => ({ width: 1920, height: 1080, frameRate: 60, facingMode: 'environment' })
     };
     const fakeStream = {
       getTracks: () => [videoTrack],
@@ -98,13 +124,9 @@ describe('camera and audio helpers', () => {
     const overconstrained = new DOMException('Overconstrained', 'OverconstrainedError');
     const getUserMedia = vi
       .fn()
-      .mockRejectedValueOnce(overconstrained) // 4k 60
-      .mockRejectedValueOnce(overconstrained) // 4k 30
-      .mockRejectedValueOnce(overconstrained) // 4k default fps
-      .mockRejectedValueOnce(overconstrained) // 1080p 60
-      .mockRejectedValueOnce(overconstrained) // 1080p 30
-      .mockRejectedValueOnce(overconstrained) // 1080p default fps
-      .mockResolvedValueOnce(fakeStream); // 720p 60 -> succeeds
+      .mockRejectedValueOnce(overconstrained) // 4k 60 fails
+      .mockRejectedValueOnce(overconstrained) // 2k 60 fails
+      .mockResolvedValueOnce(fakeStream); // 1080p 60 succeeds
 
     Object.defineProperty(navigator, 'mediaDevices', {
       value: { getUserMedia },
@@ -113,16 +135,69 @@ describe('camera and audio helpers', () => {
 
     const videoEl = document.createElement('video');
     const result = await startCamera(videoEl, {
-      facingMode: 'user',
+      facingMode: 'environment',
       resolution: '4k',
       fps: 60,
       audioEnabled: false
     });
 
     expect(result.stream).toBe(fakeStream);
-    expect(result.audioMutedBySetting).toBe(true);
-    expect(result.actual?.width).toBe(1280);
-    expect(result.actual?.height).toBe(720);
+    expect(result.actual?.width).toBe(1920);
+    expect(result.actual?.height).toBe(1080);
+    expect(result.actual?.fps).toBe(60);
+    expect(result.actual?.mismatchNote).toContain('60 fps di 1080p');
+
+    const thirdCallVideo = getUserMedia.mock.calls[2][0].video;
+    expect(thirdCallVideo.frameRate).toEqual({ min: 55, ideal: 60 });
+    expect(thirdCallVideo.width).toEqual({ min: 1728, ideal: 1920 });
+  });
+
+  it('promotes FPS via applyConstraints when hardware capabilities support 60fps', async () => {
+    let currentFps = 30;
+    const applyConstraints = vi.fn().mockImplementation(async () => {
+      currentFps = 60;
+    });
+    const videoTrack = {
+      label: 'Pro Camera',
+      stop: vi.fn(),
+      applyConstraints,
+      getCapabilities: () => ({
+        width: { max: 2560 },
+        height: { max: 1440 },
+        frameRate: { max: 60 }
+      }),
+      getSettings: () => ({
+        width: 2560,
+        height: 1440,
+        frameRate: currentFps,
+        facingMode: 'environment'
+      })
+    };
+    const fakeStream = {
+      getTracks: () => [videoTrack],
+      getVideoTracks: () => [videoTrack],
+      getAudioTracks: () => []
+    } as unknown as MediaStream;
+
+    const getUserMedia = vi.fn().mockResolvedValue(fakeStream);
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true
+    });
+
+    const videoEl = document.createElement('video');
+    const result = await startCamera(videoEl, {
+      facingMode: 'environment',
+      resolution: '2k',
+      fps: 60,
+      audioEnabled: false
+    });
+
+    expect(applyConstraints).toHaveBeenCalledWith({
+      frameRate: { min: 55, ideal: 60 }
+    });
+    expect(result.actual?.fps).toBe(60);
+    expect(result.actual?.mismatchNote).toBeNull();
   });
 
   it('retries video-only and returns audioErrorMessage when mic permission is denied', async () => {

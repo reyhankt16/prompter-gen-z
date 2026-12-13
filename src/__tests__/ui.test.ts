@@ -102,6 +102,11 @@ describe('UI click-through', () => {
     const fakeVideoTrack = {
       label: 'Front HD',
       stop: vi.fn(),
+      getCapabilities: () => ({
+        width: { max: 1920 },
+        height: { max: 1080 },
+        frameRate: { max: 30 }
+      }),
       getSettings: () => ({ width: 1920, height: 1080, frameRate: 30, facingMode: 'user' })
     };
     const fakeAudioTrack = {
@@ -155,19 +160,33 @@ describe('UI click-through', () => {
     const playBtn = root.querySelector('.ctrl-btn-play') as HTMLButtonElement;
     const recBtn = root.querySelector('.ctrl-btn-rec') as HTMLButtonElement;
     const mirrorBtn = root.querySelector('button[aria-label="Cermin kamera"]') as HTMLButtonElement;
+    const gridBtn = root.querySelector('button[aria-label="Garis bantu grid 3x3"]') as HTMLButtonElement;
     const settingsBtn = root.querySelector('button[aria-label="Buka pengaturan"]') as HTMLButtonElement;
     const sheetBackdrop = root.querySelector('.sheet-backdrop') as HTMLElement;
-    const videoEl = root.querySelector('video.camera-feed') as HTMLVideoElement;
+    const initialVideoEl = root.querySelector('video.camera-feed') as HTMLVideoElement;
+    const cameraGrid = root.querySelector('.camera-grid') as HTMLElement;
     const camStatusPill = root.querySelector('.cam-status-pill') as HTMLElement;
 
     expect(recBtn.disabled).toBe(false);
-    expect(videoEl.classList.contains('is-mirrored')).toBe(true);
+    expect(initialVideoEl.classList.contains('is-mirrored')).toBe(true);
+    expect(initialVideoEl.hasAttribute('width')).toBe(false);
+    expect(initialVideoEl.hasAttribute('height')).toBe(false);
+    expect(cameraGrid.hidden).toBe(false);
+    expect(cameraGrid.querySelectorAll('.camera-grid-line')).toHaveLength(4);
+    expect(gridBtn.getAttribute('aria-pressed')).toBe('true');
     expect(camStatusPill.hidden).toBe(false);
     expect(camStatusPill.textContent).toContain('1080p');
 
+    // Toggle 3x3 grid button
+    gridBtn.click();
+    expect(cameraGrid.hidden).toBe(true);
+    expect(gridBtn.getAttribute('aria-pressed')).toBe('false');
+    gridBtn.click();
+    expect(cameraGrid.hidden).toBe(false);
+
     // Toggle mirror button
     mirrorBtn.click();
-    expect(videoEl.classList.contains('is-mirrored')).toBe(false);
+    expect(initialVideoEl.classList.contains('is-mirrored')).toBe(false);
     expect(onSettingsChange).toHaveBeenCalled();
 
     // Play -> changes aria-label to Jeda gulir; click again -> pauses
@@ -176,7 +195,7 @@ describe('UI click-through', () => {
     playBtn.click();
     expect(playBtn.getAttribute('aria-label')).toBe('Mulai gulir');
 
-    // Open settings sheet -> adjusts font, speed, camera lens, resolution, and mic
+    // Open settings sheet -> adjusts font, speed, camera lens, resolution (2K / 4K), grid, and mic
     settingsBtn.click();
     await new Promise((r) => setTimeout(r, 10));
     expect(sheetBackdrop.hidden).toBe(false);
@@ -192,26 +211,48 @@ describe('UI click-through', () => {
       expect.objectContaining({ speed: 4 })
     );
 
-    // Switching to back camera disables mirror automatically
+    // Switching to back camera replaces <video> cleanly and disables mirror automatically
     const backLensBtn = Array.from(root.querySelectorAll('.seg-btn')).find(
       (b) => b.textContent === 'Belakang'
     ) as HTMLButtonElement;
     backLensBtn.click();
     await new Promise((r) => setTimeout(r, 10));
-    expect(videoEl.classList.contains('is-mirrored')).toBe(false);
+    const swappedVideoEl = root.querySelector('video.camera-feed') as HTMLVideoElement;
+    expect(swappedVideoEl).not.toBe(initialVideoEl);
+    expect(swappedVideoEl.classList.contains('is-mirrored')).toBe(false);
+    expect(swappedVideoEl.hasAttribute('width')).toBe(false);
+    expect(swappedVideoEl.hasAttribute('height')).toBe(false);
     expect(onSettingsChange).toHaveBeenCalledWith(
       expect.objectContaining({ cameraFacing: 'environment', mirrorCamera: false })
     );
 
-    // Switch resolution to 4K
-    const res4kBtn = Array.from(root.querySelectorAll('.seg-btn')).find(
-      (b) => b.textContent === '4K'
-    ) as HTMLButtonElement;
+    // Switch resolution to 2K and 4K (720p button should no longer exist)
+    const segButtons = Array.from(root.querySelectorAll('.seg-btn'));
+    expect(segButtons.some((b) => b.textContent === '720p')).toBe(false);
+
+    const res2kBtn = segButtons.find((b) => b.textContent === '2K') as HTMLButtonElement;
+    res2kBtn.click();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onSettingsChange).toHaveBeenCalledWith(
+      expect.objectContaining({ videoResolution: '2k' })
+    );
+
+    const res4kBtn = segButtons.find((b) => b.textContent === '4K') as HTMLButtonElement;
     res4kBtn.click();
     await new Promise((r) => setTimeout(r, 10));
     expect(onSettingsChange).toHaveBeenCalledWith(
       expect.objectContaining({ videoResolution: '4k' })
     );
+
+    // Toggle grid via settings checkbox
+    const gridCheckbox = root.querySelector('#ctrl-grid') as HTMLInputElement;
+    expect(gridCheckbox.checked).toBe(true);
+    gridCheckbox.checked = false;
+    gridCheckbox.dispatchEvent(new Event('change'));
+    expect(cameraGrid.hidden).toBe(true);
+    gridCheckbox.checked = true;
+    gridCheckbox.dispatchEvent(new Event('change'));
+    expect(cameraGrid.hidden).toBe(false);
 
     // Select external mic
     const micSelect = root.querySelector('#ctrl-audio-input') as HTMLSelectElement;
@@ -226,11 +267,12 @@ describe('UI click-through', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(sheetBackdrop.hidden).toBe(true);
 
-    // Record -> locks camera/audio controls -> Stop -> opens Recorded Video modal with audio metadata
+    // Record -> locks camera/audio controls (while grid remains usable) -> Stop -> opens Recorded Video modal
     recBtn.click();
     expect(recBtn.classList.contains('is-recording')).toBe(true);
     expect(res4kBtn.disabled).toBe(true);
     expect(micSelect.disabled).toBe(true);
+    expect(gridBtn.disabled).toBe(false);
 
     recBtn.click();
     await new Promise((r) => setTimeout(r, 10));
@@ -241,6 +283,7 @@ describe('UI click-through', () => {
     expect(downloadLink.getAttribute('href')).toBe('blob:fake-video-url');
     expect(downloadLink.download).toMatch(/^prompter-gen-z-.*\.mp4$/);
     expect(recordedMeta.textContent).toContain('1920x1080');
+    expect(recordedMeta.textContent).toContain('30fps');
     expect(recordedMeta.textContent).toContain('Dengan suara');
 
     // Escape closes modal, second Escape exits to editor

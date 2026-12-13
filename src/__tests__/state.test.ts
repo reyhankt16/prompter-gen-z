@@ -56,9 +56,10 @@ describe('state', () => {
         speed: 6.5,
         textAlign: 'left',
         mirrorCamera: false,
+        showGrid: false,
         countdownSec: 0,
         cameraFacing: 'environment',
-        videoResolution: '4k',
+        videoResolution: '2k',
         videoFps: 60,
         videoDeviceId: 'cam-back-1',
         audioEnabled: false,
@@ -76,9 +77,10 @@ describe('state', () => {
     expect(loaded.settings.speed).toBe(6.5);
     expect(loaded.settings.textAlign).toBe('left');
     expect(loaded.settings.mirrorCamera).toBe(false);
+    expect(loaded.settings.showGrid).toBe(false);
     expect(loaded.settings.countdownSec).toBe(0);
     expect(loaded.settings.cameraFacing).toBe('environment');
-    expect(loaded.settings.videoResolution).toBe('4k');
+    expect(loaded.settings.videoResolution).toBe('2k');
     expect(loaded.settings.videoFps).toBe(60);
     expect(loaded.settings.videoDeviceId).toBe('cam-back-1');
     expect(loaded.settings.audioEnabled).toBe(false);
@@ -96,9 +98,10 @@ describe('state', () => {
       overlayOpacity: 200,
       textAlign: 'justify',
       mirrorCamera: 'yes',
+      showGrid: 'no',
       countdownSec: 99,
       cameraFacing: 'sideways',
-      videoResolution: '8k',
+      videoResolution: '720p',
       videoFps: 120,
       videoDeviceId: 123,
       audioEnabled: 'nope',
@@ -114,9 +117,10 @@ describe('state', () => {
     expect(sanitized.overlayOpacity).toBe(95);
     expect(sanitized.textAlign).toBe(DEFAULT_SETTINGS.textAlign);
     expect(sanitized.mirrorCamera).toBe(DEFAULT_SETTINGS.mirrorCamera);
+    expect(sanitized.showGrid).toBe(true);
     expect(sanitized.countdownSec).toBe(DEFAULT_SETTINGS.countdownSec);
     expect(sanitized.cameraFacing).toBe(DEFAULT_SETTINGS.cameraFacing);
-    expect(sanitized.videoResolution).toBe(DEFAULT_SETTINGS.videoResolution);
+    expect(sanitized.videoResolution).toBe('1080p');
     expect(sanitized.videoFps).toBe(DEFAULT_SETTINGS.videoFps);
     expect(sanitized.videoDeviceId).toBe('');
     expect(sanitized.audioEnabled).toBe(true);
@@ -135,6 +139,7 @@ describe('state', () => {
     expect(loaded.settings.fontSize).toBe(44);
     expect(loaded.settings.videoResolution).toBe('1080p');
     expect(loaded.settings.videoFps).toBe(30);
+    expect(loaded.settings.showGrid).toBe(true);
     expect(loaded.settings.cameraFacing).toBe('user');
     expect(loaded.settings.audioEnabled).toBe(true);
     expect(loaded.settings.audioMonitoring).toBe(false);

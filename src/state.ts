@@ -1,6 +1,6 @@
 export type TextAlignMode = 'left' | 'center';
 export type CameraFacingMode = 'user' | 'environment';
-export type VideoResolutionPreset = '720p' | '1080p' | '4k';
+export type VideoResolutionPreset = '1080p' | '2k' | '4k';
 export type VideoFpsOption = 30 | 60;
 
 export interface PrompterSettings {
@@ -10,6 +10,7 @@ export interface PrompterSettings {
   overlayOpacity: number;
   textAlign: TextAlignMode;
   mirrorCamera: boolean;
+  showGrid: boolean;
   countdownSec: 0 | 3;
   cameraFacing: CameraFacingMode;
   videoResolution: VideoResolutionPreset;
@@ -34,6 +35,7 @@ export const DEFAULT_SETTINGS: PrompterSettings = {
   overlayOpacity: 72,
   textAlign: 'center',
   mirrorCamera: true,
+  showGrid: true,
   countdownSec: 3,
   cameraFacing: 'user',
   videoResolution: '1080p',
@@ -78,13 +80,14 @@ export function sanitizeSettings(raw: unknown): PrompterSettings {
     overlayOpacity: Math.round(clampNumber(obj.overlayOpacity, 35, 95, DEFAULT_SETTINGS.overlayOpacity)),
     textAlign: obj.textAlign === 'left' || obj.textAlign === 'center' ? obj.textAlign : DEFAULT_SETTINGS.textAlign,
     mirrorCamera: typeof obj.mirrorCamera === 'boolean' ? obj.mirrorCamera : DEFAULT_SETTINGS.mirrorCamera,
+    showGrid: typeof obj.showGrid === 'boolean' ? obj.showGrid : DEFAULT_SETTINGS.showGrid,
     countdownSec: obj.countdownSec === 0 || obj.countdownSec === 3 ? obj.countdownSec : DEFAULT_SETTINGS.countdownSec,
     cameraFacing:
       obj.cameraFacing === 'user' || obj.cameraFacing === 'environment'
         ? obj.cameraFacing
         : DEFAULT_SETTINGS.cameraFacing,
     videoResolution:
-      obj.videoResolution === '720p' || obj.videoResolution === '1080p' || obj.videoResolution === '4k'
+      obj.videoResolution === '1080p' || obj.videoResolution === '2k' || obj.videoResolution === '4k'
         ? obj.videoResolution
         : DEFAULT_SETTINGS.videoResolution,
     videoFps: obj.videoFps === 30 || obj.videoFps === 60 ? obj.videoFps : DEFAULT_SETTINGS.videoFps,

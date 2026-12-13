@@ -1,8 +1,10 @@
 import {
   AudioLevelMonitor,
   CameraActualInfo,
+  CameraFpsMonitor,
   MediaDeviceInventory,
   applyAudioOutputDevice,
+  buildCameraMismatchNote,
   formatResolutionTier,
   isAudioOutputSelectionSupported,
   listMediaDevices,
@@ -26,6 +28,30 @@ export interface PrompterView {
   destroy: () => void;
 }
 
+function createCameraVideoElement(mirrored: boolean): HTMLVideoElement {
+  const el = document.createElement('video');
+  el.className = 'camera-feed';
+  el.playsInline = true;
+  el.muted = true;
+  el.autoplay = true;
+  el.classList.toggle('is-mirrored', mirrored);
+  return el;
+}
+
+function createCameraGridOverlay(): HTMLDivElement {
+  const grid = document.createElement('div');
+  grid.className = 'camera-grid';
+  grid.setAttribute('aria-hidden', 'true');
+
+  const lines = ['grid-line-v1', 'grid-line-v2', 'grid-line-h1', 'grid-line-h2'];
+  for (const lineClass of lines) {
+    const line = document.createElement('span');
+    line.className = `camera-grid-line ${lineClass}`;
+    grid.appendChild(line);
+  }
+  return grid;
+}
+
 export function mountPrompter(
   root: HTMLElement,
   script: string,
@@ -43,14 +69,10 @@ export function mountPrompter(
   pageTitle.className = 'sr-only';
   pageTitle.textContent = 'Prompter Gen Z';
 
-  // Camera preview layer
-  const videoEl = document.createElement('video');
-  videoEl.className = 'camera-feed';
-  videoEl.width = 1280;
-  videoEl.height = 720;
-  videoEl.playsInline = true;
-  videoEl.muted = true;
-  videoEl.autoplay = true;
+  // Camera preview layer (recreated per stream swap to avoid mobile SurfaceTexture shrink bugs)
+  let videoEl = createCameraVideoElement(settings.mirrorCamera);
+  const cameraGrid = createCameraGridOverlay();
+  cameraGrid.hidden = !settings.showGrid;
 
   // Optional headphone-only live audio monitor element
   const monitorAudioEl = document.createElement('audio');
@@ -125,7 +147,14 @@ export function mountPrompter(
   recTimerText.textContent = 'REC 00:00';
   recBadge.append(recDot, recTimerText);
 
-  topStatusGroup.append(camStatusPill, recBadge);
+  const gridBtn = document.createElement('button');
+  gridBtn.type = 'button';
+  gridBtn.className = 'top-icon-btn';
+  gridBtn.innerHTML = ICONS.grid;
+  gridBtn.setAttribute('aria-label', 'Garis bantu grid 3x3');
+  gridBtn.setAttribute('aria-pressed', String(settings.showGrid));
+
+  topStatusGroup.append(gridBtn, camStatusPill, recBadge);
   topBar.append(backBtn, topStatusGroup);
 
   const scriptViewport = document.createElement('div');
@@ -488,19 +517,19 @@ export function mountPrompter(
   resHead.appendChild(resLabel);
   const resGroup = document.createElement('div');
   resGroup.className = 'segmented-row segmented-row-3';
-  const res720Btn = document.createElement('button');
-  res720Btn.type = 'button';
-  res720Btn.className = 'seg-btn';
-  res720Btn.textContent = '720p';
   const res1080Btn = document.createElement('button');
   res1080Btn.type = 'button';
   res1080Btn.className = 'seg-btn';
   res1080Btn.textContent = '1080p';
+  const res2kBtn = document.createElement('button');
+  res2kBtn.type = 'button';
+  res2kBtn.className = 'seg-btn';
+  res2kBtn.textContent = '2K';
   const res4kBtn = document.createElement('button');
   res4kBtn.type = 'button';
   res4kBtn.className = 'seg-btn';
   res4kBtn.textContent = '4K';
-  resGroup.append(res720Btn, res1080Btn, res4kBtn);
+  resGroup.append(res1080Btn, res2kBtn, res4kBtn);
   resRow.append(resHead, resGroup);
 
   // FPS preset
@@ -531,6 +560,14 @@ export function mountPrompter(
   actualCamInfo.setAttribute('aria-live', 'polite');
   actualCamInfo.textContent = 'Kamera belum aktif.';
 
+  const camCapabilityInfo = document.createElement('p');
+  camCapabilityInfo.className = 'setting-hint';
+  camCapabilityInfo.hidden = true;
+
+  const camMismatchNote = document.createElement('p');
+  camMismatchNote.className = 'setting-hint setting-lock-note';
+  camMismatchNote.hidden = true;
+
   // Mirror toggle
   const mirrorRow = document.createElement('div');
   mirrorRow.className = 'toggle-row';
@@ -542,6 +579,17 @@ export function mountPrompter(
   mirrorInput.id = 'ctrl-mirror';
   mirrorRow.append(mirrorLabel, mirrorInput);
 
+  // 3x3 framing grid toggle
+  const gridRow = document.createElement('div');
+  gridRow.className = 'toggle-row';
+  const gridLabel = document.createElement('label');
+  gridLabel.htmlFor = 'ctrl-grid';
+  gridLabel.textContent = 'Garis bantu grid 3x3';
+  const gridInput = document.createElement('input');
+  gridInput.type = 'checkbox';
+  gridInput.id = 'ctrl-grid';
+  gridRow.append(gridLabel, gridInput);
+
   camSection.append(
     camSectionTitle,
     recordingLockHint,
@@ -550,7 +598,10 @@ export function mountPrompter(
     resRow,
     fpsRow,
     actualCamInfo,
-    mirrorRow
+    camCapabilityInfo,
+    camMismatchNote,
+    mirrorRow,
+    gridRow
   );
 
   // Audio section
@@ -677,8 +728,6 @@ export function mountPrompter(
   recordedPreview.playsInline = true;
   recordedPreview.muted = false;
   recordedPreview.volume = 1;
-  recordedPreview.width = 360;
-  recordedPreview.height = 640;
 
   const recordedMeta = document.createElement('p');
   recordedMeta.className = 'recorded-meta';
@@ -713,6 +762,7 @@ export function mountPrompter(
   screen.append(
     pageTitle,
     videoEl,
+    cameraGrid,
     monitorAudioEl,
     cameraTapZone,
     scriptBand,
@@ -729,6 +779,8 @@ export function mountPrompter(
   let activeStream: MediaStream | null = null;
   let activeActualInfo: CameraActualInfo | null = null;
   let activeHasAudio = false;
+  let liveMeasuredFps: number | null = null;
+  let detachVideoListeners: (() => void) | null = null;
   let cameraRequestSeq = 0;
   let controlsHidden = false;
   let hideTimerId: number | null = null;
@@ -740,6 +792,20 @@ export function mountPrompter(
   const wakeLock = new ScreenWakeLock();
   const recorder = new VideoRecorder();
   const audioLevelMonitor = new AudioLevelMonitor();
+  const fpsMonitor = new CameraFpsMonitor();
+
+  const syncViewportLayout = (): void => {
+    if (
+      typeof window.scrollTo === 'function' &&
+      (window.scrollX !== 0 ||
+        window.scrollY !== 0 ||
+        document.documentElement.scrollTop !== 0 ||
+        document.body.scrollTop !== 0)
+    ) {
+      window.scrollTo(0, 0);
+    }
+    recalculateMetrics(true);
+  };
 
   const scroller = new TeleprompterScroller({
     onOffsetChange: (offset, progress) => {
@@ -801,8 +867,8 @@ export function mountPrompter(
     facingFrontBtn.disabled = locked;
     facingBackBtn.disabled = locked;
     videoDeviceSelect.disabled = locked;
-    res720Btn.disabled = locked;
     res1080Btn.disabled = locked;
+    res2kBtn.disabled = locked;
     res4kBtn.disabled = locked;
     fps30Btn.disabled = locked;
     fps60Btn.disabled = locked;
@@ -838,18 +904,48 @@ export function mountPrompter(
     if (!activeActualInfo) {
       camStatusPill.hidden = true;
       actualCamInfo.textContent = 'Kamera belum aktif.';
+      camCapabilityInfo.hidden = true;
+      camMismatchNote.hidden = true;
       updateMicVisualState(false, 0);
       return;
     }
 
+    const displayFps = liveMeasuredFps ?? activeActualInfo.fps;
     const tier = formatResolutionTier(activeActualInfo.width, activeActualInfo.height);
-    const fpsPart = activeActualInfo.fps ? ` · ${activeActualInfo.fps}fps` : '';
+    const fpsPart = displayFps ? ` · ${displayFps}fps` : '';
     camStatusText.textContent = `${tier}${fpsPart}`;
     camStatusPill.hidden = false;
 
     const labelPart = activeActualInfo.cameraLabel ? ` (${activeActualInfo.cameraLabel})` : '';
-    const fpsLong = activeActualInfo.fps ? ` @ ${activeActualInfo.fps} fps` : '';
+    const fpsLong = displayFps ? ` @ ${displayFps} fps` : '';
     actualCamInfo.textContent = `Aktif: ${activeActualInfo.width}x${activeActualInfo.height}${fpsLong}${labelPart}`;
+
+    const caps = activeActualInfo.capabilities;
+    if (caps && (caps.maxWidth || caps.maxHeight || caps.maxFps)) {
+      const dimPart =
+        caps.maxWidth && caps.maxHeight ? `${caps.maxWidth}x${caps.maxHeight}` : 'Resolusi dinamis';
+      const capFpsPart = caps.maxFps ? ` · maks ${caps.maxFps} fps` : '';
+      camCapabilityInfo.textContent = `Batas lensa di browser: ${dimPart}${capFpsPart}`;
+      camCapabilityInfo.hidden = false;
+    } else {
+      camCapabilityInfo.hidden = true;
+    }
+
+    const liveMismatch = buildCameraMismatchNote(
+      settings.videoResolution,
+      settings.videoFps,
+      activeActualInfo.width,
+      activeActualInfo.height,
+      displayFps,
+      caps
+    );
+    const note = liveMismatch ?? activeActualInfo.mismatchNote;
+    if (note) {
+      camMismatchNote.textContent = note;
+      camMismatchNote.hidden = false;
+    } else {
+      camMismatchNote.hidden = true;
+    }
   };
 
   const stopAudioMonitor = (): void => {
@@ -961,8 +1057,10 @@ export function mountPrompter(
     scriptContent.style.fontSize = `${settings.fontSize}px`;
     scriptContent.style.textAlign = settings.textAlign;
     videoEl.classList.toggle('is-mirrored', settings.mirrorCamera);
+    cameraGrid.hidden = !settings.showGrid;
 
     mirrorBtn.setAttribute('aria-pressed', String(settings.mirrorCamera));
+    gridBtn.setAttribute('aria-pressed', String(settings.showGrid));
     fontRange.value = String(settings.fontSize);
     fontVal.textContent = `${settings.fontSize}px`;
     speedRange.value = String(settings.speed);
@@ -975,11 +1073,12 @@ export function mountPrompter(
     alignLeftBtn.setAttribute('aria-pressed', String(settings.textAlign === 'left'));
     countdownInput.checked = settings.countdownSec === 3;
     mirrorInput.checked = settings.mirrorCamera;
+    gridInput.checked = settings.showGrid;
 
     facingFrontBtn.setAttribute('aria-pressed', String(settings.cameraFacing === 'user'));
     facingBackBtn.setAttribute('aria-pressed', String(settings.cameraFacing === 'environment'));
-    res720Btn.setAttribute('aria-pressed', String(settings.videoResolution === '720p'));
     res1080Btn.setAttribute('aria-pressed', String(settings.videoResolution === '1080p'));
+    res2kBtn.setAttribute('aria-pressed', String(settings.videoResolution === '2k'));
     res4kBtn.setAttribute('aria-pressed', String(settings.videoResolution === '4k'));
     fps30Btn.setAttribute('aria-pressed', String(settings.videoFps === 30));
     fps60Btn.setAttribute('aria-pressed', String(settings.videoFps === 60));
@@ -1090,6 +1189,7 @@ export function mountPrompter(
     sheetBackdrop.hidden = true;
     settingsBtn.setAttribute('aria-expanded', 'false');
     settingsBtn.focus();
+    syncViewportLayout();
   };
 
   const revokeLastRecorded = (): void => {
@@ -1097,20 +1197,46 @@ export function mountPrompter(
       URL.revokeObjectURL(lastRecorded.url);
       lastRecorded = null;
     }
+    recordedPreview.onloadedmetadata = null;
     recordedPreview.removeAttribute('src');
     recordedPreview.load();
+  };
+
+  const formatRecordedMetaText = (
+    video: RecordedVideo,
+    width: number,
+    height: number
+  ): string => {
+    const audioLabel = video.hasAudio ? 'Dengan suara' : 'Tanpa suara';
+    const fpsPart = video.fps ? ` · ${video.fps}fps` : '';
+    const tier = formatResolutionTier(width, height);
+    return `${formatDuration(video.durationSec)} · ${formatFileSize(video.blob.size)} · ${video.extension.toUpperCase()} · ${tier} (${width}x${height})${fpsPart} · ${audioLabel}`;
   };
 
   const openRecordedModal = (video: RecordedVideo): void => {
     revokeLastRecorded();
     lastRecorded = video;
+    if (video.width > 0 && video.height > 0) {
+      recordedPreview.style.aspectRatio = `${video.width} / ${video.height}`;
+    } else {
+      recordedPreview.style.aspectRatio = '9 / 16';
+    }
+    recordedPreview.onloadedmetadata = () => {
+      if (recordedPreview.videoWidth > 0 && recordedPreview.videoHeight > 0 && lastRecorded === video) {
+        recordedPreview.style.aspectRatio = `${recordedPreview.videoWidth} / ${recordedPreview.videoHeight}`;
+        recordedMeta.textContent = formatRecordedMetaText(
+          video,
+          recordedPreview.videoWidth,
+          recordedPreview.videoHeight
+        );
+      }
+    };
     recordedPreview.src = video.url;
     recordedPreview.muted = false;
     recordedPreview.volume = 1;
     void applyAudioOutputDevice(recordedPreview, settings.audioOutputId);
 
-    const audioLabel = video.hasAudio ? 'Dengan suara' : 'Tanpa suara';
-    recordedMeta.textContent = `${formatDuration(video.durationSec)} · ${formatFileSize(video.blob.size)} · ${video.extension.toUpperCase()} · ${video.width}x${video.height} · ${audioLabel}`;
+    recordedMeta.textContent = formatRecordedMetaText(video, video.width, video.height);
     recordedAudioWarn.hidden = video.hasAudio;
 
     downloadLink.href = video.url;
@@ -1160,15 +1286,52 @@ export function mountPrompter(
 
     try {
       recTimerText.textContent = 'REC 00:00';
-      recorder.start(activeStream, (elapsedSec) => {
-        recTimerText.textContent = `REC ${formatDuration(elapsedSec)}`;
-      });
+      recorder.start(
+        activeStream,
+        (elapsedSec) => {
+          recTimerText.textContent = `REC ${formatDuration(elapsedSec)}`;
+        },
+        {
+          width: videoEl.videoWidth > 0 ? videoEl.videoWidth : activeActualInfo?.width,
+          height: videoEl.videoHeight > 0 ? videoEl.videoHeight : activeActualInfo?.height,
+          fps: liveMeasuredFps ?? activeActualInfo?.fps ?? null
+        }
+      );
       syncRecordButton();
     } catch (err) {
       syncRecordButton();
       errorText.textContent = err instanceof Error ? err.message : 'Gagal memulai rekaman.';
       errorCard.hidden = false;
     }
+  };
+
+  const attachVideoElementListeners = (targetVideo: HTMLVideoElement): (() => void) => {
+    const syncActualVideoDimensions = (): void => {
+      if (isDestroyed || targetVideo !== videoEl) {
+        return;
+      }
+      if (activeActualInfo && targetVideo.videoWidth > 0 && targetVideo.videoHeight > 0) {
+        if (
+          activeActualInfo.width !== targetVideo.videoWidth ||
+          activeActualInfo.height !== targetVideo.videoHeight
+        ) {
+          activeActualInfo = {
+            ...activeActualInfo,
+            width: targetVideo.videoWidth,
+            height: targetVideo.videoHeight
+          };
+          syncCameraReadout();
+        }
+      }
+      syncViewportLayout();
+    };
+
+    targetVideo.addEventListener('loadedmetadata', syncActualVideoDimensions);
+    targetVideo.addEventListener('resize', syncActualVideoDimensions);
+    return () => {
+      targetVideo.removeEventListener('loadedmetadata', syncActualVideoDimensions);
+      targetVideo.removeEventListener('resize', syncActualVideoDimensions);
+    };
   };
 
   const initCamera = async (): Promise<void> => {
@@ -1178,12 +1341,22 @@ export function mountPrompter(
     audioNoticeCard.hidden = true;
     recBtn.disabled = true;
 
+    fpsMonitor.stop();
     stopAudioMonitor();
+    detachVideoListeners?.();
+    detachVideoListeners = null;
     stopCameraStream(activeStream, videoEl);
     activeStream = null;
     activeActualInfo = null;
     activeHasAudio = false;
+    liveMeasuredFps = null;
     syncCameraReadout();
+
+    // Swap in a fresh <video> element so mobile browsers never reuse a shrunk SurfaceTexture rect.
+    const nextVideoEl = createCameraVideoElement(settings.mirrorCamera);
+    videoEl.replaceWith(nextVideoEl);
+    videoEl = nextVideoEl;
+    detachVideoListeners = attachVideoElementListeners(videoEl);
 
     const result = await startCamera(videoEl, {
       facingMode: settings.cameraFacing,
@@ -1211,8 +1384,27 @@ export function mountPrompter(
 
     activeStream = result.stream;
     activeActualInfo = result.actual;
+    if (activeActualInfo && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      activeActualInfo = {
+        ...activeActualInfo,
+        width: videoEl.videoWidth,
+        height: videoEl.videoHeight
+      };
+    }
     activeHasAudio = result.hasAudio;
     syncCameraReadout();
+    syncViewportLayout();
+
+    fpsMonitor.start(videoEl, (measuredFps) => {
+      if (isDestroyed || reqId !== cameraRequestSeq) {
+        return;
+      }
+      const prevFps = liveMeasuredFps ?? activeActualInfo?.fps ?? 0;
+      if (liveMeasuredFps === null || Math.abs(measuredFps - prevFps) >= 2) {
+        liveMeasuredFps = measuredFps;
+        syncCameraReadout();
+      }
+    });
 
     if (result.hasAudio) {
       updateMicVisualState(true, 0);
@@ -1338,6 +1530,11 @@ export function mountPrompter(
     scheduleAutoHide();
   });
 
+  gridBtn.addEventListener('click', () => {
+    updateSettings({ showGrid: !settings.showGrid });
+    scheduleAutoHide();
+  });
+
   settingsBtn.addEventListener('click', openSettingsSheet);
   closeSheetBtn.addEventListener('click', closeSettingsSheet);
   sheetBackdrop.addEventListener('click', (e) => {
@@ -1427,6 +1624,10 @@ export function mountPrompter(
     updateSettings({ mirrorCamera: mirrorInput.checked });
   });
 
+  gridInput.addEventListener('change', () => {
+    updateSettings({ showGrid: gridInput.checked });
+  });
+
   facingFrontBtn.addEventListener('click', () => {
     if (recorder.isRecording()) {
       return;
@@ -1451,19 +1652,19 @@ export function mountPrompter(
     void initCamera();
   });
 
-  res720Btn.addEventListener('click', () => {
-    if (recorder.isRecording()) {
-      return;
-    }
-    updateSettings({ videoResolution: '720p' });
-    void initCamera();
-  });
-
   res1080Btn.addEventListener('click', () => {
     if (recorder.isRecording()) {
       return;
     }
     updateSettings({ videoResolution: '1080p' });
+    void initCamera();
+  });
+
+  res2kBtn.addEventListener('click', () => {
+    if (recorder.isRecording()) {
+      return;
+    }
+    updateSettings({ videoResolution: '2k' });
     void initCamera();
   });
 
@@ -1540,9 +1741,14 @@ export function mountPrompter(
   const handleVisibilityChange = (): void => {
     if (document.visibilityState === 'hidden' && scroller.isPlaying()) {
       pausePlayback();
+    } else if (document.visibilityState === 'visible') {
+      syncViewportLayout();
     }
   };
   document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('resize', syncViewportLayout);
+  window.addEventListener('orientationchange', syncViewportLayout);
+  window.visualViewport?.addEventListener('resize', syncViewportLayout);
 
   const resizeObserver = new ResizeObserver(() => {
     recalculateMetrics(true);
@@ -1566,6 +1772,7 @@ export function mountPrompter(
   });
 
   applySettings(false);
+  syncViewportLayout();
   applyDeviceInventory({
     cameras: [],
     microphones: [],
@@ -1586,11 +1793,17 @@ export function mountPrompter(
       resizeObserver.disconnect();
       navigator.mediaDevices?.removeEventListener?.('devicechange', handleDeviceChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('resize', syncViewportLayout);
+      window.removeEventListener('orientationchange', syncViewportLayout);
+      window.visualViewport?.removeEventListener('resize', syncViewportLayout);
       scriptViewport.removeEventListener('pointerdown', onPointerDown);
       scriptViewport.removeEventListener('pointermove', onPointerMove);
       scriptViewport.removeEventListener('pointerup', onPointerUp);
       scriptViewport.removeEventListener('pointercancel', onPointerUp);
       scriptViewport.removeEventListener('wheel', onWheel);
+      fpsMonitor.stop();
+      detachVideoListeners?.();
+      detachVideoListeners = null;
       stopAudioMonitor();
       stopCameraStream(activeStream, videoEl);
       revokeLastRecorded();

@@ -15,9 +15,26 @@ const state = loadState();
 let activeEditor: EditorView | null = null;
 let activePrompter: PrompterView | null = null;
 
+function resetViewportForNavigation(): void {
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+  if (
+    typeof window.scrollTo === 'function' &&
+    (window.scrollX !== 0 ||
+      window.scrollY !== 0 ||
+      document.documentElement.scrollTop !== 0 ||
+      document.body.scrollTop !== 0)
+  ) {
+    window.scrollTo(0, 0);
+  }
+}
+
 function showEditor(): void {
   activePrompter?.destroy();
   activePrompter = null;
+  document.documentElement.classList.remove('is-prompter-active');
+  resetViewportForNavigation();
   activeEditor = mountEditor(
     appRoot as HTMLElement,
     state.script,
@@ -37,6 +54,8 @@ function showEditor(): void {
 function showPrompter(): void {
   activeEditor?.destroy();
   activeEditor = null;
+  document.documentElement.classList.add('is-prompter-active');
+  resetViewportForNavigation();
   activePrompter = mountPrompter(
     appRoot as HTMLElement,
     state.script,
